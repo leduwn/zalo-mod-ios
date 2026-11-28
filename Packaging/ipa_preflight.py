@@ -233,6 +233,9 @@ def inspect(path: Path, manifest_path: Path = COMPATIBILITY_MANIFEST) -> dict[st
             "zlmod_support_reason": support_reason,
             "main_executable": main_bin,
             "macho_inventory": binary_inventory,
+            "macho_code_signature_paths": [
+                v["path"] for v in binary_inventory if "code_signature_cmd" in v
+            ],
             "encrypted_macho_paths": [
                 v["path"]
                 for v in binary_inventory
@@ -257,6 +260,13 @@ def evaluate_installability(result: dict[str, object]) -> dict[str, object]:
 
     warnings = []
     stale_detected = False
+    residual_signatures = result.get("macho_code_signature_paths", [])
+
+    if residual_signatures and not has_provision:
+        warnings.append(
+            f"{len(residual_signatures)} Mach-O binaries retain LC_CODE_SIGNATURE without a provisioning profile"
+        )
+        stale_detected = True
 
     cs_ident = cs.get("ident") if isinstance(cs, dict) else None
     cs_app_id = cs.get("app_id") if isinstance(cs, dict) else None
@@ -280,11 +290,17 @@ def evaluate_installability(result: dict[str, object]) -> dict[str, object]:
 
     if not has_provision and not has_codesign:
         state = "UNSIGNED_ARCHIVE"
-        summary = (
-            "IPA is an unsigned package (no mobileprovision, no CodeResources). "
-            "It CANNOT be installed directly on an iOS device in its current state. "
-            "It MUST be re-signed via Sideloadly, xtool, AltStore, or TrollStore (with ldid)."
-        )
+        if residual_signatures:
+            summary = (
+                "IPA is unsigned and still contains stale embedded Mach-O signatures. "
+                "A signing tool must replace every nested signature before installation."
+            )
+        else:
+            summary = (
+                "IPA is an unsigned package (no mobileprovision, no CodeResources). "
+                "It CANNOT be installed directly on an iOS device in its current state. "
+                "It MUST be re-signed via Sideloadly, xtool, AltStore, or TrollStore (with ldid)."
+            )
     elif stale_detected:
         state = "STALE_SIGNATURE_MISMATCH"
         summary = (
@@ -337,6 +353,7 @@ def main(argv=None) -> int:
         f"Main Mach-O: {main_binary['format']} | cryptid: {main_binary['cryptid']} | cryptsize: {main_binary['cryptsize']}"
     )
     print(f"Mach-O entries: {len(result['macho_inventory'])}; encrypted: {len(result['encrypted_macho_paths'])}")
+    print(f"Mach-O entries retaining LC_CODE_SIGNATURE: {len(result['macho_code_signature_paths'])}")
     print(f"Injected/candidate dylibs: {len(result['embedded_dylibs_and_mod_files'])}")
     for name in result["embedded_dylibs_and_mod_files"][:25]:
         print("  - " + name)

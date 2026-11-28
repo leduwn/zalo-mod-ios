@@ -609,7 +609,6 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 @interface ZLModSettingsViewController ()
 @property (nonatomic, strong) NSArray<NSDictionary *> *model;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, UISwitch *> *switches;
 @end
 
 @implementation ZLModSettingsViewController
@@ -642,7 +641,6 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.switches = [NSMutableDictionary dictionary];
     [self buildModel];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 52.0;
@@ -807,15 +805,16 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
         cell.detailTextLabel.numberOfLines = 2;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
-        UISwitch *sw = self.switches[key];
+        UISwitch *sw = [cell.accessoryView isKindOfClass:[UISwitch class]]
+            ? (UISwitch *)cell.accessoryView
+            : nil;
         if (!sw) {
             sw = [[UISwitch alloc] init];
-            objc_setAssociatedObject(sw, "zlmod.pref.key", key, OBJC_ASSOCIATION_COPY_NONATOMIC);
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
-            self.switches[key] = sw;
+            cell.accessoryView = sw;
         }
-        sw.on = [[ZLModPreferences shared] boolForKey:key];
-        cell.accessoryView = sw;
+        objc_setAssociatedObject(sw, "zlmod.pref.key", key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [sw setOn:[[ZLModPreferences shared] boolForKey:key] animated:NO];
         return cell;
     }
 

@@ -13,6 +13,7 @@ from typing import List, Tuple, Optional
 
 LC_LOAD_DYLIB = 0x0C
 LC_LOAD_WEAK_DYLIB = 0x18 | 0x80000000  # LC_REQ_DYLD | 0x18
+LC_CODE_SIGNATURE = 0x1D
 
 def align8(size: int) -> int:
     return (size + 7) & ~7
@@ -77,6 +78,55 @@ def find_first_section_offset(data: bytes) -> int:
         offset += cmdsize
 
     return min_offset
+
+
+def remove_code_signature(data: bytes) -> bytes:
+    """Remove one embedded signature command from a thin ARM64 Mach-O.
+
+    The signature payload remains allocated inside ``__LINKEDIT`` but is
+    zeroed, so no segment offsets or sizes need to be rewritten.
+    """
+    hdr = inspect_macho_header(data)
+    commands_start = 32
+    commands_end = commands_start + hdr["sizeofcmds"]
+    if commands_end > len(data):
+        raise ValueError("load command range exceeds Mach-O data")
+
+    signatures = []
+    offset = commands_start
+    for _ in range(hdr["ncmds"]):
+        if offset + 8 > commands_end:
+            raise ValueError("truncated Mach-O load command")
+        cmd, cmdsize = struct.unpack_from("<II", data, offset)
+        if cmdsize < 8 or offset + cmdsize > commands_end:
+            raise ValueError("invalid Mach-O load command size")
+        if (cmd & 0x7FFFFFFF) == LC_CODE_SIGNATURE:
+            if cmdsize < 16:
+                raise ValueError("invalid LC_CODE_SIGNATURE size")
+            dataoff, datasize = struct.unpack_from("<II", data, offset + 8)
+            signatures.append((offset, cmdsize, dataoff, datasize))
+        offset += cmdsize
+
+    if offset != commands_end:
+        raise ValueError("Mach-O load commands do not match sizeofcmds")
+    if not signatures:
+        return data
+    if len(signatures) != 1:
+        raise ValueError("expected exactly one LC_CODE_SIGNATURE command")
+
+    command_offset, command_size, signature_offset, signature_size = signatures[0]
+    signature_end = signature_offset + signature_size
+    if signature_offset < commands_end or signature_end > len(data):
+        raise ValueError("signature blob range exceeds Mach-O data")
+
+    cleaned = bytearray(data)
+    cleaned[signature_offset:signature_end] = b"\x00" * signature_size
+    following = data[command_offset + command_size:commands_end]
+    cleaned[command_offset:command_offset + len(following)] = following
+    cleaned[commands_end - command_size:commands_end] = b"\x00" * command_size
+    struct.pack_into("<I", cleaned, 16, hdr["ncmds"] - 1)
+    struct.pack_into("<I", cleaned, 20, hdr["sizeofcmds"] - command_size)
+    return bytes(cleaned)
 
 def inject_load_dylib(data: bytes, dylib_path: str, weak: bool = False) -> bytes:
     """

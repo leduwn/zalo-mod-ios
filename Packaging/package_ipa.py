@@ -30,7 +30,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from macho_injector import get_load_dylibs, inject_load_dylib
+from macho_injector import get_load_dylibs, inject_load_dylib, remove_code_signature
 
 COMPATIBILITY_MANIFEST = PROJECT_ROOT / "Resources" / "compatibility.json"
 DEFAULT_DYLIB = PROJECT_ROOT / "build" / "libZLMod.dylib"
@@ -103,6 +103,36 @@ def _is_macho_file(path: Path) -> bool:
             return f.read(4) in MACHO_MAGICS
     except OSError:
         return False
+
+
+def clean_for_resign(app_dir: Path) -> dict[str, int]:
+    """Remove all stale signing material from a staged app bundle."""
+    counts = {
+        "macho_signatures": 0,
+        "code_signature_directories": 0,
+        "provisioning_profiles": 0,
+    }
+
+    for signature_dir in sorted(app_dir.rglob("_CodeSignature"), reverse=True):
+        if signature_dir.is_dir():
+            shutil.rmtree(signature_dir)
+            counts["code_signature_directories"] += 1
+
+    for profile in sorted(app_dir.rglob("embedded.mobileprovision")):
+        if profile.is_file():
+            profile.unlink()
+            counts["provisioning_profiles"] += 1
+
+    for path in sorted(candidate for candidate in app_dir.rglob("*") if candidate.is_file()):
+        if not _is_macho_file(path):
+            continue
+        original = path.read_bytes()
+        cleaned = remove_code_signature(original)
+        if cleaned != original:
+            path.write_bytes(cleaned)
+            counts["macho_signatures"] += 1
+
+    return counts
 
 
 def repackage(
@@ -212,6 +242,14 @@ def repackage(
         with open(main_binary, "wb") as f:
             f.write(patched_binary_bytes)
         print(f"[+] Injected load command '{ZLMOD_LOAD_COMMAND}' into {main_binary}")
+
+        signing_cleanup = clean_for_resign(app_dir)
+        print(
+            "[+] Removed stale signing material: "
+            f"{signing_cleanup['macho_signatures']} Mach-O signatures, "
+            f"{signing_cleanup['code_signature_directories']} CodeSignature directories, "
+            f"{signing_cleanup['provisioning_profiles']} provisioning profiles"
+        )
 
         # 6. Repack into new IPA preserving POSIX permissions
         output_ipa.parent.mkdir(parents=True, exist_ok=True)

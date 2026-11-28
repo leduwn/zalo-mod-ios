@@ -22,10 +22,20 @@ def load_module(name: str, path: Path):
     return module
 
 
-def make_synthetic_macho64(filetype: int = 2, include_code_sig: bool = True) -> bytes:
+def make_synthetic_macho64(
+    filetype: int = 2,
+    include_code_sig: bool = True,
+    signature_last: bool = True,
+    invalid_signature_range: bool = False,
+) -> bytes:
     if filetype == 6:  # MH_DYLIB minimal image
-        hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, filetype, 0, 0, 0, 0)
-        return hdr + b"\x00" * 32
+        if not include_code_sig:
+            hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, filetype, 0, 0, 0, 0)
+            return hdr + b"\x00" * 32
+        signature_payload = b"signed-payload!!"
+        hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, filetype, 1, 16, 0, 0)
+        command = struct.pack("<IIII", 0x1D, 16, 48, len(signature_payload))
+        return hdr + command + signature_payload
 
     sec_offset = 0x1000
     seg_cmd = struct.pack(
@@ -59,9 +69,18 @@ def make_synthetic_macho64(filetype: int = 2, include_code_sig: bool = True) -> 
     )
     cmds = seg_cmd + sect
     ncmds = 1
+    signature_payload = b"signed-payload!!"
     if include_code_sig:
-        cmds += struct.pack("<IIII", 0x1D, 16, sec_offset + 16, 0)
+        dataoff = sec_offset + 16
+        if invalid_signature_range:
+            dataoff = sec_offset + 32
+        code_signature = struct.pack("<IIII", 0x1D, 16, dataoff, len(signature_payload))
+        uuid = struct.pack("<II16s", 0x1B, 24, b"synthetic-uuid!!")
+        cmds += code_signature
         ncmds += 1
+        if not signature_last:
+            cmds += uuid
+            ncmds += 1
     hdr = struct.pack(
         "<IIIIIIII",
         0xFEEDFACF,
@@ -76,10 +95,42 @@ def make_synthetic_macho64(filetype: int = 2, include_code_sig: bool = True) -> 
     buf = bytearray(sec_offset + 32)
     buf[:32] = hdr
     buf[32 : 32 + len(cmds)] = cmds
+    if include_code_sig and not invalid_signature_range:
+        buf[sec_offset + 16 : sec_offset + 16 + len(signature_payload)] = signature_payload
     return bytes(buf)
 
 
+def load_command_types(data: bytes) -> list[int]:
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    offset = 32
+    result = []
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II", data, offset)
+        result.append(cmd)
+        offset += size
+    return result
+
+
 class PackagingContractTests(unittest.TestCase):
+    def test_remove_code_signature(self):
+        injector = load_module("zlmod_signature_cleaner", INJECTOR)
+
+        signed = make_synthetic_macho64(include_code_sig=True)
+        cleaned = injector.remove_code_signature(signed)
+        self.assertNotIn(0x1D, load_command_types(cleaned))
+        self.assertEqual(b"\x00" * 16, cleaned[0x1010:0x1020])
+
+        unsigned = make_synthetic_macho64(include_code_sig=False)
+        self.assertIs(unsigned, injector.remove_code_signature(unsigned))
+
+        non_final = make_synthetic_macho64(include_code_sig=True, signature_last=False)
+        cleaned_non_final = injector.remove_code_signature(non_final)
+        self.assertEqual([0x19, 0x1B], load_command_types(cleaned_non_final))
+
+        malformed = make_synthetic_macho64(include_code_sig=True, invalid_signature_range=True)
+        with self.assertRaisesRegex(ValueError, "signature blob range"):
+            injector.remove_code_signature(malformed)
+
     def test_supported_bundle_ids_come_from_shared_manifest(self):
         packager = load_module("zlmod_packager", PACKAGER)
         self.assertEqual(
@@ -155,7 +206,7 @@ class PackagingContractTests(unittest.TestCase):
             input_ipa = tmp_dir / "input.ipa"
             output_ipa = tmp_dir / "output.ipa"
             dylib_path = tmp_dir / "libZLMod.dylib"
-            dylib_path.write_bytes(make_synthetic_macho64(filetype=6, include_code_sig=False))
+            dylib_path.write_bytes(make_synthetic_macho64(filetype=6, include_code_sig=True))
 
             main_plist = plistlib.dumps(
                 {
@@ -180,6 +231,17 @@ class PackagingContractTests(unittest.TestCase):
                 zi_bin.external_attr = 0o100755 << 16
                 zf.writestr(zi_bin, make_synthetic_macho64(filetype=2, include_code_sig=True))
                 zf.writestr("Payload/Zalo.app/PlugIns/ShareExtension.appex/Info.plist", ext_plist)
+                zi_framework = zipfile.ZipInfo("Payload/Zalo.app/Frameworks/Synthetic.framework/Synthetic")
+                zi_framework.create_system = 3
+                zi_framework.external_attr = 0o100755 << 16
+                zf.writestr(zi_framework, make_synthetic_macho64(filetype=2, include_code_sig=True))
+                zf.writestr("Payload/Zalo.app/_CodeSignature/CodeResources", b"stale-main-seal")
+                zf.writestr(
+                    "Payload/Zalo.app/Frameworks/Synthetic.framework/_CodeSignature/CodeResources",
+                    b"stale-framework-seal",
+                )
+                zf.writestr("Payload/Zalo.app/embedded.mobileprovision", b"stale-profile")
+                zf.writestr("Payload/Zalo.app/keep-resource.txt", b"keep-me")
 
             result = packager.repackage(
                 input_ipa=input_ipa,
@@ -194,6 +256,7 @@ class PackagingContractTests(unittest.TestCase):
             self.assertEqual([], leftovers)
 
             with zipfile.ZipFile(output_ipa, "r") as zf:
+                names = zf.namelist()
                 out_ext = plistlib.loads(zf.read("Payload/Zalo.app/PlugIns/ShareExtension.appex/Info.plist"))
                 self.assertEqual("vn.com.vng.zingalo2.ShareExtension", out_ext["CFBundleIdentifier"])
                 self.assertEqual(0o100755, zf.getinfo("Payload/Zalo.app/Zalo").external_attr >> 16)
@@ -201,6 +264,15 @@ class PackagingContractTests(unittest.TestCase):
                     0o100755,
                     zf.getinfo("Payload/Zalo.app/Frameworks/libZLMod.dylib").external_attr >> 16,
                 )
+                self.assertEqual(b"keep-me", zf.read("Payload/Zalo.app/keep-resource.txt"))
+                self.assertFalse(any("/_CodeSignature/" in name for name in names))
+                self.assertNotIn("Payload/Zalo.app/embedded.mobileprovision", names)
+                for macho_name in (
+                    "Payload/Zalo.app/Zalo",
+                    "Payload/Zalo.app/Frameworks/Synthetic.framework/Synthetic",
+                    "Payload/Zalo.app/Frameworks/libZLMod.dylib",
+                ):
+                    self.assertNotIn(0x1D, load_command_types(zf.read(macho_name)))
 
             report = preflight.inspect(output_ipa)
             self.assertTrue(report["zlmod_supported"])
@@ -210,6 +282,7 @@ class PackagingContractTests(unittest.TestCase):
                 "Payload/Zalo.app/Frameworks/libZLMod.dylib",
                 report["embedded_dylibs_and_mod_files"],
             )
+            self.assertEqual([], report["macho_code_signature_paths"])
             # Verify installability gate
             inst = report.get("installability", {})
             self.assertFalse(inst.get("directly_installable"))
