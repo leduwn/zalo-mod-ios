@@ -199,6 +199,12 @@ def repackage(
 
         main_plist["CFBundleIdentifier"] = bundle_id
         main_plist["CFBundleDisplayName"] = display_name
+        if "UIDesignRequiresCompatibility" in main_plist:
+            removed_compat = main_plist.pop("UIDesignRequiresCompatibility")
+            print(
+                f"[+] Removed UIDesignRequiresCompatibility={removed_compat!r} "
+                "to unlock native iOS 26+ Liquid Glass"
+            )
         if "NSPhotoLibraryAddUsageDescription" not in main_plist:
             main_plist["NSPhotoLibraryAddUsageDescription"] = main_plist.get(
                 "NSPhotoLibraryUsageDescription",

@@ -216,6 +216,7 @@ class PackagingContractTests(unittest.TestCase):
                     "CFBundleShortVersionString": "261002",
                     "CFBundleVersion": "261002802",
                     "MinimumOSVersion": "15.1",
+                    "UIDesignRequiresCompatibility": True,
                 }
             )
             ext_plist = plistlib.dumps(
@@ -257,6 +258,9 @@ class PackagingContractTests(unittest.TestCase):
 
             with zipfile.ZipFile(output_ipa, "r") as zf:
                 names = zf.namelist()
+                out_main = plistlib.loads(zf.read("Payload/Zalo.app/Info.plist"))
+                self.assertNotIn("UIDesignRequiresCompatibility", out_main)
+                self.assertIn("NSPhotoLibraryAddUsageDescription", out_main)
                 out_ext = plistlib.loads(zf.read("Payload/Zalo.app/PlugIns/ShareExtension.appex/Info.plist"))
                 self.assertEqual("vn.com.vng.zingalo2.ShareExtension", out_ext["CFBundleIdentifier"])
                 self.assertEqual(0o100755, zf.getinfo("Payload/Zalo.app/Zalo").external_attr >> 16)
