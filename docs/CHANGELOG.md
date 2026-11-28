@@ -4,6 +4,25 @@ Toàn bộ quá trình phát triển và các mốc phát hành của dự án Z
 
 ---
 
+## [Build 10] — 2026-11-28
+### Sửa triệt để Anti-Recall (Crash đệ quy + Bắt thu hồi Undo), Liquid Glass Tab Bar & UISwitch iOS 26
+- **Sửa lỗi văng app ngay lập tức khi bật Anti-Recall và nhấn giữ tin nhắn trong đoạn chat:**
+  - Nguyên nhân gốc: Hook `-[ChatEntity message]` gọi `ZLModExtractChatEntityFields(selfObj, ..., NULL, ...)`, hàm này luôn đọc lại selector `message` ngay cả khi `outMessage == NULL`, gây **đệ quy vô hạn tràn ngăn xếp (stack overflow)** ngay trước khi menu ngữ cảnh kịp hiển thị nút **"Hiện"**.
+  - Khắc phục: Lưu `gOrigChatEntityMessageIMP` + biến chống tái nhập `__thread BOOL gInChatEntityMessageHook`, chỉ đọc nội dung qua IMP gốc khi `outMessage != NULL`.
+- **Bắt tin nhắn thu hồi chính xác 100% qua pipeline `UndoChatProcessor`:**
+  - Đối chiếu ARM64 binary cho thấy Zalo xử lý thu hồi qua `+[UndoChatProcessor updateUndoMessageContent:]` (ghi đè `chat.message` thành *"Tin nhắn đã được thu hồi"* trước khi gọi `updateDBWhenRecalledChats:completion:`), và các selector thực trên `ChatEntity` là `isMessageUndoOrDelete`, `_originTextRecallMsg`, `_isRecallDelByMySelf`.
+  - Bổ sung hook tại `UndoChatProcessor` (`updateUndoMessageContent:`, `updateDBUndoWithChatEntity:undoGlobalId:undoClientId:fromSrc:completion:`, `updateDBUndoWithChatEntities:completion:`), `ChatUIManager +processUndoWithSocketChatEntity:`, `ConversationModel -insertIncomingMsg:completion:` / `-processInsertOfflineMsgs:`, giữ snapshot RAM qua lần chuyển app ngắn và lưu mã hóa cả ảnh thu hồi (≤ 512 KB).
+  - Nút **"Hiện" / "Ẩn"** cập nhật đồng bộ `MessageTableItem +displayMessageForChatEntity:` và `TalkTableItem -createParserForMessageItemWithText:allowParseAll:` (khôi phục màu chữ chính `AZColor.CSCPrimaryText` và tính lại chiều cao ô chat tự nhiên).
+- **Làm lại Liquid Glass Tab Bar nổi mượt mà & tương thích `ZTabbarProcessor`:**
+  - Tự động dò `ZaloTabBarViewController` qua `[[ZTabbarProcessor sharedInstance] tabbar]` và cây `UIWindowScene` (hoạt động ngay lập tức khi bật công tắc mà không cần chờ mở lại app).
+  - Xóa nền đặc `backgroundImage` của Zalo, gắn lớp kính mờ viên thuốc nổi (`ZLModGlassBackdropView` dùng `UIBlurEffectStyleSystemChromeMaterial`), đồng bộ kích thước tại `viewDidLayoutSubviews` mà không chạm `standardAppearance` để triệt tiêu vòng lặp layout đơ UI, và tự áp lại sau `ZTabbarProcessor -updateThemeTabbar`.
+- **Sửa lỗi crash `UICellAccessoryManager` / `UITraitCollection` trên iOS 26 trong Cài đặt:**
+  - Cấp riêng `UISwitch` cho từng `UITableViewCell` thay vì dùng chung dictionary `self.switches` giữa các cell tái sử dụng.
+- **Đóng gói IPA sạch chữ ký cũ (`clean_for_resign`) & Kiểm tra Installability Gate:**
+  - Gỡ bỏ `LC_CODE_SIGNATURE`, `_CodeSignature` và `embedded.mobileprovision` cũ của Zalo trong `package_ipa.py` để Sideloadly/xtool ký lại sạch hoàn toàn.
+
+---
+
 ## [Build 9] — 2026-11-10
 ### Đột phá tính năng & Sửa lỗi toàn diện
 - **Sửa triệt để lỗi crash khi nhấn giữ hội thoại ở màn hình chính:**
