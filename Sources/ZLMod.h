@@ -10,7 +10,7 @@
 #import <objc/message.h>
 
 #define ZLMOD_VERSION @"4.0"
-#define ZLMOD_BUILD   @"Build 16"
+#define ZLMOD_BUILD   @"Build 17"
 #define ZLMOD_AUTHOR  @"Duwn"
 
 /** Appends a redacted, formatted line to the ring buffer and <Documents>/ZLMod.log (plus App Group fallback). */
@@ -45,14 +45,19 @@ extern NSString *const kZLModHideSeen;            // zlmod.privacy.hideSeen
 extern NSString *const kZLModHideReadReceipts;    // zlmod.privacy.hideReadReceipts
 extern NSString *const kZLModBlockTracking;       // zlmod.privacy.blockTracking
 extern NSString *const kZLModBlockFirebase;       // zlmod.privacy.blockFirebase
+extern NSString *const kZLModBlockQoS;            // zlmod.privacy.blockQoS
 extern NSString *const kZLModHideAds;             // zlmod.ads.hide
 extern NSString *const kZLModBlockAdRequests;     // zlmod.ads.blockRequests
 extern NSString *const kZLModRestoreProfileMusic; // zlmod.features.profileMusic
 extern NSString *const kZLModRestoreGDrive;       // zlmod.features.gdriveBackup
 extern NSString *const kZLModRestoreMoreTab;      // zlmod.features.moreTab
+extern NSString *const kZLModAutoHDPhoto;         // zlmod.media.autoHDPhoto
 extern NSString *const kZLModAntiRecall;          // zlmod.messaging.antiRecall
+extern NSString *const kZLModAntiRecallIgnoreSelf;    // zlmod.messaging.antiRecallIgnoreSelf
+extern NSString *const kZLModAntiRecallCompactBadge;  // zlmod.messaging.antiRecallCompact
 extern NSString *const kZLModDelaySend;           // zlmod.utilities.delaySend
 extern NSString *const kZLModDelaySendSeconds;    // zlmod.utilities.delaySendSeconds (double, default 3.0)
+extern NSString *const kZLModChatWallpaperDim;    // zlmod.appearance.chatWallpaperDim (double, default 0.15)
 
 #pragma mark - ZLModPreferences
 
@@ -266,6 +271,16 @@ typedef NS_ENUM(NSInteger, ZLModDelaySendState) {
 - (void)applyCustomTintHex:(NSString *)hex;
 - (void)resetTheme;
 - (void)refreshAppChrome;
+@end
+
+@interface ZLModChatWallpaperManager : NSObject
++ (instancetype)shared;
+- (BOOL)hasCustomWallpaper;
+- (UIImage *)currentWallpaperImage;
+- (BOOL)saveWallpaperImage:(UIImage *)image;
+- (void)clearWallpaper;
+- (CGFloat)dimAlpha;
+- (void)setDimAlpha:(CGFloat)alpha;
 @end
 
 #pragma mark - UI helpers (ZLModConversationMenu.m / ZLModUtilities.m)

@@ -1,21 +1,10 @@
-// language: Objective-C, file: ZLModFeatures.m, target: iOS 15.1+ (Zalo 26.11.01, arm64)
-// Feature restoration — mechanisms ported (clean-room) from the feature set of
-// ZaloXposed, re-anchored on iOS evidence found in the Zalo 26.11.01 binary:
-//
-// Profile Music: keys kProfileMusicSetting / profile_music / features@profile_music /
-//   enable_rbt exist in the binary (features@profile_music at strings line 285173).
-//   Getters enableProfileMusic / enableProfileMusicRBT / enableShareProfileMusic /
-//   newFlagEnableProfileMusic are forced while the toggle is on; the local setter
-//   is forced to YES. External keys are mirrored into standard defaults and the
-//   settings App Group so BaseUserDefault-backed code reads them.
-//
-// Google Drive Backup: the legacy ZAGDrive* stack (ZAGDriveAuthorization,
-//   ZAGDriveService, ZAGDriveListApi, ...) plus migration strings
-//   (restore_gdrive_photo_csc, kCloudMigrGDriveState) ship in the binary.
-//   The backup entry is bridged when the migration path returns nil:
-//   _basicBackupGDriveSectionZInstantData <-> __basicBackupGDriveSectionZInstantData.
-//
-// More Tab: enable_tabmore key (present in the binary) is mirrored on.
+// language: Objective-C, file: ZLModFeatures.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.x, arm64)
+// Feature restoration & media quality defaults verified against Zalo Mach-O binaries:
+//   - Profile Music: kProfileMusicSetting / profile_music / features@profile_music / enable_rbt
+//   - Google Drive Backup: __basicBackupGDriveSectionZInstantData <-> _basicBackupGDriveSectionZInstantData
+//   - More Tab: enable_tabmore
+//   - Auto HD Photo Default: +[UXMediaPickerUnities getSavedPickerQuality] -> 1 ('HD') &
+//     -[UXChatPickerViewController viewDidLoad] -> changePickerQuality:1 fromEntrypoint:nil
 
 #import "ZLMod.h"
 
@@ -102,8 +91,6 @@ static NSUInteger ZLModInstallGDriveBridge(void) {
         BOOL hasLegacy = ZLModClassHasInstanceMethod(cls, legacy);
         if (!hasModern && !hasLegacy) return;
 
-        // Capture both originals BEFORE replacing either, then call them directly —
-        // never objc_msgSend on self, which would recurse into our own replacement.
         IMP modernOrig = hasModern ? class_getMethodImplementation(cls, modern) : NULL;
         IMP legacyOrig = hasLegacy ? class_getMethodImplementation(cls, legacy) : NULL;
 
@@ -160,11 +147,65 @@ static void ZLModApplyMoreTabState(void) {
     }
 }
 
+#pragma mark - Auto HD Photo Default
+
+static NSUInteger ZLModInstallAutoHDPhotoHooks(void) {
+    NSUInteger hooked = 0;
+
+    // 1. +[UXMediaPickerUnities getSavedPickerQuality] returns NSInteger (0 = Standard, 1 = HD, 2 = Original).
+    Class unitiesCls = NSClassFromString(@"UXMediaPickerUnities");
+    SEL savedQualSel = sel_registerName("getSavedPickerQuality");
+    if (unitiesCls && ZLModClassHasClassMethod(unitiesCls, savedQualSel)) {
+        IMP origSavedQual = method_getImplementation(class_getClassMethod(unitiesCls, savedQualSel));
+        if (ZLModReplaceClassMethod(unitiesCls, savedQualSel, 0, "qQ", ^NSInteger(id selfCls) {
+            NSInteger val = origSavedQual ? ((NSInteger (*)(id, SEL))origSavedQual)(selfCls, savedQualSel) : 0;
+            if ([[ZLModPreferences shared] boolForKey:kZLModAutoHDPhoto] && val < 1) {
+                return 1; // 1 = 'HD' (verified in PickerQualityButton.updateQuality:)
+            }
+            return val;
+        })) {
+            hooked++;
+        }
+    }
+
+    // 2. -[UXChatPickerViewController viewDidLoad]: pre-select HD button when picker opens.
+    Class chatPickerCls = NSClassFromString(@"UXChatPickerViewController");
+    SEL vdlSel = sel_registerName("viewDidLoad");
+    SEL curQualSel = sel_registerName("pickerQuality");
+    SEL changeQualSel = sel_registerName("changePickerQuality:fromEntrypoint:");
+    if (chatPickerCls && ZLModClassHasInstanceMethod(chatPickerCls, vdlSel)) {
+        IMP origVDL = class_getMethodImplementation(chatPickerCls, vdlSel);
+        if (ZLModReplaceMethod(chatPickerCls, vdlSel, 0, "v", ^(UIViewController *selfVC) {
+            if (origVDL) ((void (*)(id, SEL))origVDL)(selfVC, vdlSel);
+            if (![[ZLModPreferences shared] boolForKey:kZLModAutoHDPhoto]) return;
+            __weak UIViewController *weakPicker = selfVC;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIViewController *strongPicker = weakPicker;
+                if (!strongPicker) return;
+                if ([strongPicker respondsToSelector:curQualSel] &&
+                    [strongPicker respondsToSelector:changeQualSel]) {
+                    @try {
+                        NSInteger q = ((NSInteger (*)(id, SEL))objc_msgSend)(strongPicker, curQualSel);
+                        if (q < 1) {
+                            ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(strongPicker, changeQualSel, 1, nil);
+                        }
+                    } @catch (__unused NSException *e) {}
+                }
+            });
+        })) {
+            hooked++;
+        }
+    }
+
+    return hooked;
+}
+
 #pragma mark - Install
 
 void ZLModFeaturesInstall(void) {
     NSUInteger pmCount = ZLModInstallProfileMusicHooks();
     NSUInteger gdCount = ZLModInstallGDriveBridge();
+    NSUInteger hdCount = ZLModInstallAutoHDPhotoHooks();
 
     ZLModApplyProfileMusicState();
     ZLModApplyGDriveState();
@@ -186,8 +227,8 @@ void ZLModFeaturesInstall(void) {
     }];
 
     ZLModSetModuleStatus(@"Features",
-                         (pmCount + gdCount) > 0 ? ZLModModuleStatusHookInstalled : ZLModModuleStatusNotInstalled,
-                         [NSString stringWithFormat:@"profileMusic=%lu gdrive=%lu",
-                          (unsigned long)pmCount, (unsigned long)gdCount]);
-    ZLMOD_LOG(@"features installed");
+                         (pmCount + gdCount + hdCount) > 0 ? ZLModModuleStatusHookInstalled : ZLModModuleStatusNotInstalled,
+                         [NSString stringWithFormat:@"profileMusic=%lu gdrive=%lu autoHD=%lu",
+                          (unsigned long)pmCount, (unsigned long)gdCount, (unsigned long)hdCount]);
+    ZLMOD_LOG(@"features installed (autoHD=%lu)", (unsigned long)hdCount);
 }

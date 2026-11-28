@@ -16,14 +16,19 @@ NSString *const kZLModHideSeen            = @"zlmod.privacy.hideSeen";
 NSString *const kZLModHideReadReceipts    = @"zlmod.privacy.hideReadReceipts";
 NSString *const kZLModBlockTracking       = @"zlmod.privacy.blockTracking";
 NSString *const kZLModBlockFirebase       = @"zlmod.privacy.blockFirebase";
+NSString *const kZLModBlockQoS            = @"zlmod.privacy.blockQoS";
 NSString *const kZLModHideAds             = @"zlmod.ads.hide";
 NSString *const kZLModBlockAdRequests     = @"zlmod.ads.blockRequests";
 NSString *const kZLModRestoreProfileMusic = @"zlmod.features.profileMusic";
 NSString *const kZLModRestoreGDrive       = @"zlmod.features.gdriveBackup";
 NSString *const kZLModRestoreMoreTab      = @"zlmod.features.moreTab";
+NSString *const kZLModAutoHDPhoto         = @"zlmod.media.autoHDPhoto";
 NSString *const kZLModAntiRecall          = @"zlmod.messaging.antiRecall";
+NSString *const kZLModAntiRecallIgnoreSelf   = @"zlmod.messaging.antiRecallIgnoreSelf";
+NSString *const kZLModAntiRecallCompactBadge = @"zlmod.messaging.antiRecallCompact";
 NSString *const kZLModDelaySend           = @"zlmod.utilities.delaySend";
 NSString *const kZLModDelaySendSeconds    = @"zlmod.utilities.delaySendSeconds";
+NSString *const kZLModChatWallpaperDim    = @"zlmod.appearance.chatWallpaperDim";
 
 static NSString *const kZLModSuite      = @"vn.com.vng.zingalo.zlmod";
 static NSString *const kZLModGroupSuite = @"group.zsettings.vn.com.vng.zingalo";
@@ -39,14 +44,19 @@ static NSArray<NSString *> *ZLModAllPreferenceKeys(void) {
         kZLModHideReadReceipts,
         kZLModBlockTracking,
         kZLModBlockFirebase,
+        kZLModBlockQoS,
         kZLModHideAds,
         kZLModBlockAdRequests,
         kZLModRestoreProfileMusic,
         kZLModRestoreGDrive,
         kZLModRestoreMoreTab,
+        kZLModAutoHDPhoto,
         kZLModAntiRecall,
+        kZLModAntiRecallIgnoreSelf,
+        kZLModAntiRecallCompactBadge,
         kZLModDelaySend,
-        kZLModDelaySendSeconds
+        kZLModDelaySendSeconds,
+        kZLModChatWallpaperDim
     ];
 }
 

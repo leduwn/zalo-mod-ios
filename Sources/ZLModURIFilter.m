@@ -1,37 +1,48 @@
-// language: Objective-C, file: ZLModURIFilter.m, target: iOS 15.1+ (Zalo 26.11.01, arm64)
-// In-process URL blocking for telemetry and ad endpoints (NSURLProtocol layer).
-// Patterns verified against the Zalo 26.11.01 binary:
-//   %@/tracking, %@/tracking-v3, https://log.api.zaloapp.com/tracking(-rt)
-//   %@/zpads/inboxnative/getads, /v1/user/core/get/ads(_out_stream|_boost|v2),
-//   /v1/ads/impression, https://ads.platform.zalo.me/
-// Blocked requests complete immediately with an empty 204 so callers see a
-// valid empty response instead of a network error (no retry storms).
-// Note: WKWebView traffic runs out-of-process and is not covered.
+// language: Objective-C, file: ZLModURIFilter.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.x, arm64)
+// In-process URL blocking for telemetry, QoS, and ad endpoints (NSURLProtocol layer).
+// Patterns verified against Zalo 26.10.02 & 26.11.x Mach-O binaries:
+//   - Tracking: %@/tracking, %@/tracking-v3, https://log.api.zaloapp.com/tracking(-rt)
+//   - QoS: https://qos-talk.zaloapp.com, https://zvoip-qos.zaloapp.com,
+//          https://qos-talk.123c.vn, /api/qos/*, /zalocloudqos/*
+//   - Ads: %@/zpads/*, /get/ads*, /ads_out_stream, /ads_boost, /v1/ads/*, ads.platform.zalo.me
+// Blocked requests complete immediately with HTTP 204 (no retry storms).
 
 #import "ZLMod.h"
 
 static BOOL gBlockTracking = NO;
+static BOOL gBlockQoS = NO;
 static BOOL gBlockAds = NO;
 
 static BOOL ZLModURLIsTracking(NSURL *url) {
-    NSString *host = url.host.lowercaseString;
+    NSString *host = url.host.lowercaseString ?: @"";
     NSString *path = url.path ?: @"";
     if ([host isEqualToString:@"log.api.zaloapp.com"]) return YES;
-    if ([path hasPrefix:@"/tracking"]) return YES;      // covers /tracking, /tracking-v3, /tracking-rt
+    if ([path hasPrefix:@"/tracking"]) return YES;
     if ([path containsString:@"/tracking-v3"]) return YES;
     if ([path containsString:@"/tracking-rt"]) return YES;
     return NO;
 }
 
+static BOOL ZLModURLIsQoS(NSURL *url) {
+    NSString *host = url.host.lowercaseString ?: @"";
+    NSString *path = url.path ?: @"";
+    if ([host isEqualToString:@"qos-talk.zaloapp.com"]) return YES;
+    if ([host isEqualToString:@"zvoip-qos.zaloapp.com"]) return YES;
+    if ([host isEqualToString:@"qos-talk.123c.vn"]) return YES;
+    if ([path containsString:@"/api/qos/"]) return YES;
+    if ([path containsString:@"/zalocloudqos/"]) return YES;
+    return NO;
+}
+
 static BOOL ZLModURLIsAd(NSURL *url) {
-    NSString *host = url.host.lowercaseString;
+    NSString *host = url.host.lowercaseString ?: @"";
     NSString *path = url.path ?: @"";
     if ([host isEqualToString:@"ads.platform.zalo.me"]) return YES;
     if ([path containsString:@"/zpads/"]) return YES;
-    if ([path containsString:@"/get/ads"]) return YES;       // /v1/user/core/get/ads, /adsv2
+    if ([path containsString:@"/get/ads"]) return YES;
     if ([path containsString:@"/ads_out_stream"]) return YES;
     if ([path containsString:@"/ads_boost"]) return YES;
-    if ([path containsString:@"/v1/ads/"]) return YES;       // /v1/ads/impression
+    if ([path containsString:@"/v1/ads/"]) return YES;
     return NO;
 }
 
@@ -46,6 +57,7 @@ static BOOL ZLModURLIsAd(NSURL *url) {
     if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) return NO;
     if ([NSURLProtocol propertyForKey:@"ZLModHandled" inRequest:request]) return NO;
     if (gBlockTracking && ZLModURLIsTracking(request.URL)) return YES;
+    if (gBlockQoS && ZLModURLIsQoS(request.URL)) return YES;
     if (gBlockAds && ZLModURLIsAd(request.URL)) return YES;
     return NO;
 }
@@ -59,7 +71,12 @@ static BOOL ZLModURLIsAd(NSURL *url) {
     if (mutableRequest) {
         [NSURLProtocol setProperty:@YES forKey:@"ZLModHandled" inRequest:mutableRequest];
     }
-    NSString *blocked = (gBlockTracking && ZLModURLIsTracking(self.request.URL)) ? @"tracking" : @"ads";
+    NSString *blocked = @"ads";
+    if (gBlockTracking && ZLModURLIsTracking(self.request.URL)) {
+        blocked = @"tracking";
+    } else if (gBlockQoS && ZLModURLIsQoS(self.request.URL)) {
+        blocked = @"qos";
+    }
     ZLMOD_LOG(@"blocked %@ endpoint: %@%@", blocked, self.request.URL.host, self.request.URL.path);
     NSHTTPURLResponse *response =
         [[NSHTTPURLResponse alloc] initWithURL:self.request.URL
@@ -77,6 +94,7 @@ static BOOL ZLModURLIsAd(NSURL *url) {
 
 static void ZLModURIFilterRefresh(void) {
     gBlockTracking = [[ZLModPreferences shared] boolForKey:kZLModBlockTracking];
+    gBlockQoS = [[ZLModPreferences shared] boolForKey:kZLModBlockQoS];
     gBlockAds = [[ZLModPreferences shared] boolForKey:kZLModBlockAdRequests];
 }
 
@@ -85,12 +103,12 @@ void ZLModURIFilterInstall(void) {
     [[NSNotificationCenter defaultCenter] addObserverForName:ZLModPrefsDidChangeNotification
                                                       object:nil
                                                        queue:nil
-                                                  usingBlock:^(NSNotification *note) {
+                                                  usingBlock:^(__unused NSNotification *note) {
         ZLModURIFilterRefresh();
     }];
     BOOL registered = [NSURLProtocol registerClass:[ZLModBlockURLProtocol class]];
     ZLModSetModuleStatus(@"URIFilter",
                          registered ? ZLModModuleStatusHookInstalled : ZLModModuleStatusNotInstalled,
                          registered ? @"NSURLProtocol registered (in-process)" : @"NSURLProtocol registration failed");
-    ZLMOD_LOG(@"URL filter installed (tracking=%d ads=%d)", gBlockTracking, gBlockAds);
+    ZLMOD_LOG(@"URL filter installed (tracking=%d qos=%d ads=%d)", gBlockTracking, gBlockQoS, gBlockAds);
 }

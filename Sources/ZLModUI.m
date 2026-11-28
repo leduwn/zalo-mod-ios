@@ -609,7 +609,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 #pragma mark - 6. Màn hình chính Zalo Mod
 
-@interface ZLModSettingsViewController ()
+@interface ZLModSettingsViewController () <UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @property (nonatomic, strong) NSArray<NSDictionary *> *model;
 @end
 
@@ -675,14 +675,22 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 - (void)buildModel {
     ZLModThemeManager *themeMgr = [ZLModThemeManager shared];
+    ZLModChatWallpaperManager *wpMgr = [ZLModChatWallpaperManager shared];
     NSString *presetLabel = [themeMgr displayNameForPreset:[themeMgr activePresetId]];
     NSString *tintLabel = ([themeMgr customTintHex].length > 0) ? [themeMgr customTintHex] : @"Mặc định";
+    NSString *wpLabel = [wpMgr hasCustomWallpaper]
+        ? [NSString stringWithFormat:@"Đang bật (Mờ %.0f%%)", [wpMgr dimAlpha] * 100.0]
+        : @"Mặc định Zalo";
 
     NSArray *appearance = @[
         @{ @"title": @"Thanh điều hướng Liquid Glass",
            @"subtitle": ZLModGlassMaterialDescription(),
            @"icon": @"dock.rectangle",
            @"key": kZLModGlassTabBar, @"switch": @YES },
+        @{ @"title": @"Hình nền khung chat",
+           @"value": wpLabel,
+           @"icon": @"photo.on.rectangle",
+           @"action": @"chat_wallpaper" },
         @{ @"title": @"Chủ đề giao diện",
            @"value": presetLabel,
            @"icon": @"paintbrush",
@@ -700,10 +708,22 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
            @"subtitle": @"Giữ lại văn bản và ảnh gốc khi đối phương thu hồi",
            @"icon": @"arrow.uturn.backward.circle",
            @"key": kZLModAntiRecall, @"switch": @YES },
+        @{ @"title": @"Nhãn thu hồi thu gọn",
+           @"subtitle": @"Hiển thị gọn \"↩ Đã thu hồi\" thay cho thông báo dài",
+           @"icon": @"tag",
+           @"key": kZLModAntiRecallCompactBadge, @"switch": @YES },
+        @{ @"title": @"Bỏ qua tin do chính mình thu hồi",
+           @"subtitle": @"Cho phép thu hồi bình thường với tin nhắn bạn tự thu hồi",
+           @"icon": @"person.badge.minus",
+           @"key": kZLModAntiRecallIgnoreSelf, @"switch": @YES },
         @{ @"title": @"Lịch sử tin nhắn thu hồi",
            @"value": [NSString stringWithFormat:@"%lu mục", (unsigned long)recallCount],
            @"icon": @"clock.arrow.circlepath",
            @"action": @"antirecall_history" },
+        @{ @"title": @"Tự động bật gửi ảnh HD",
+           @"subtitle": @"Tự chọn sẵn chế độ HD mỗi khi mở trình chọn ảnh chat",
+           @"icon": @"sparkles.rectangle.stack",
+           @"key": kZLModAutoHDPhoto, @"switch": @YES },
         @{ @"title": @"Hoãn gửi tin nhắn",
            @"subtitle": @"Hiện thanh Hủy gửi trước khi tin nhắn được phát đi",
            @"icon": @"timer",
@@ -754,9 +774,13 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
            @"icon": @"shield.lefthalf.filled",
            @"key": kZLModBlockAdRequests, @"switch": @YES },
         @{ @"title": @"Chặn theo dõi & phân tích",
-           @"subtitle": @"Tắt thu thập dữ liệu sử dụng và chẩn đoán nền",
+           @"subtitle": @"Tắt thu thập dữ liệu sử dụng và Firebase nền",
            @"icon": @"hand.raised",
            @"key": kZLModBlockTracking, @"switch": @YES },
+        @{ @"title": @"Chặn log QoS nền",
+           @"subtitle": @"Chặn gửi nhật ký QoS nền để tiết kiệm pin và dung lượng",
+           @"icon": @"antenna.radiowaves.left.and.right.slash",
+           @"key": kZLModBlockQoS, @"switch": @YES },
     ];
 
     NSArray *features = @[
@@ -797,6 +821,14 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
         @{ @"title": @"Phiên bản Zalo",
            @"value": zaloStatus,
            @"icon": @"checkmark.seal" },
+        @{ @"title": @"Xem & Sao chép User ID",
+           @"value": @"Chạm để chép",
+           @"icon": @"person.text.rectangle",
+           @"action": @"copy_uid" },
+        @{ @"title": @"Dọn bộ nhớ đệm Zalo Mod",
+           @"value": @"Nhật ký & tệp tạm",
+           @"icon": @"sparkles.tv",
+           @"action": @"clean_mod_cache" },
         @{ @"title": @"Trạng thái & Nhật ký hệ thống",
            @"value": [NSString stringWithFormat:@"%lu/%lu hoạt động", (unsigned long)installedModules, (unsigned long)statuses.count],
            @"icon": @"waveform.path.ecg",
@@ -901,7 +933,9 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     NSString *action = row[@"action"];
     if (!action) return;
 
-    if ([action isEqualToString:@"theme_preset"]) {
+    if ([action isEqualToString:@"chat_wallpaper"]) {
+        [self presentChatWallpaperMenuFromIndexPath:indexPath];
+    } else if ([action isEqualToString:@"theme_preset"]) {
         [self presentThemePresetPickerFromIndexPath:indexPath];
     } else if ([action isEqualToString:@"theme_tint"]) {
         [self presentThemeTintEditor];
@@ -919,12 +953,112 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     } else if ([action isEqualToString:@"private_notes"]) {
         ZLModPrivateNotesViewController *vc = [[ZLModPrivateNotesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
         [self.navigationController pushViewController:vc animated:YES];
+    } else if ([action isEqualToString:@"copy_uid"]) {
+        [self handleCopyCurrentUserId];
+    } else if ([action isEqualToString:@"clean_mod_cache"]) {
+        [self handleCleanModCache];
     } else if ([action isEqualToString:@"diagnostics"]) {
         ZLModDiagnosticsViewController *vc = [[ZLModDiagnosticsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
         [self.navigationController pushViewController:vc animated:YES];
     } else if ([action isEqualToString:@"reset_all"]) {
         [self presentResetAllConfirmation];
     }
+}
+
+#pragma mark - Hình nền khung chat & Công cụ tiện ích
+
+- (void)presentChatWallpaperMenuFromIndexPath:(NSIndexPath *)indexPath {
+    ZLModChatWallpaperManager *wpMgr = [ZLModChatWallpaperManager shared];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Hình nền khung chat"
+                                                                   message:@"Chọn ảnh bất kỳ từ Thư viện Ảnh để đặt làm nền chung cho các cuộc trò chuyện."
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Chọn ảnh từ Thư viện..."
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *a) {
+        if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary]) {
+            ZLModShowToast(@"Thiết bị không hỗ trợ mở Thư viện Ảnh");
+            return;
+        }
+        UIImagePickerController *picker = [[UIImagePickerController alloc] init];
+        picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+        picker.delegate = self;
+        [self presentViewController:picker animated:YES completion:nil];
+    }]];
+
+    for (NSNumber *pct in @[@0, @15, @30, @45]) {
+        NSString *label = [NSString stringWithFormat:@"Độ tối phủ nền: %ld%%", (long)pct.integerValue];
+        [sheet addAction:[UIAlertAction actionWithTitle:label
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(__unused UIAlertAction *a) {
+            [wpMgr setDimAlpha:pct.doubleValue / 100.0];
+            [self buildModel];
+            [self.tableView reloadData];
+            ZLModShowToast([NSString stringWithFormat:@"Đã đặt độ tối phủ nền %ld%%", (long)pct.integerValue]);
+        }]];
+    }
+
+    if ([wpMgr hasCustomWallpaper]) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Khôi phục nền mặc định Zalo"
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(__unused UIAlertAction *a) {
+            [wpMgr clearWallpaper];
+            [self buildModel];
+            [self.tableView reloadData];
+            ZLModShowToast(@"Đã khôi phục nền chat mặc định");
+        }]];
+    }
+
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        UITableViewCell *c = [self.tableView cellForRowAtIndexPath:indexPath];
+        sheet.popoverPresentationController.sourceView = c ?: self.view;
+        sheet.popoverPresentationController.sourceRect = c ? c.bounds : self.view.bounds;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)imagePickerController:(UIImagePickerController *)picker
+didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey,id> *)info {
+    UIImage *chosen = info[UIImagePickerControllerEditedImage] ?: info[UIImagePickerControllerOriginalImage];
+    [picker dismissViewControllerAnimated:YES completion:^{
+        if ([chosen isKindOfClass:[UIImage class]]) {
+            if ([[ZLModChatWallpaperManager shared] saveWallpaperImage:chosen]) {
+                [self buildModel];
+                [self.tableView reloadData];
+                ZLModShowToast(@"Đã cập nhật hình nền khung chat");
+            }
+        }
+    }];
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)handleCopyCurrentUserId {
+    NSString *uid = nil;
+    Class ctxCls = NSClassFromString(@"ZAApplicationContext");
+    SEL sharedSel = sel_registerName("sharedContext");
+    if (ctxCls && [ctxCls respondsToSelector:sharedSel]) {
+        @try {
+            id ctx = ((id (*)(id, SEL))objc_msgSend)(ctxCls, sharedSel);
+            uid = ctx ? ZLModSafeStringProperty(ctx, sel_registerName("currentUserId")) : nil;
+        } @catch (__unused NSException *e) { uid = nil; }
+    }
+    if (uid.length == 0) {
+        ZLModShowToast(@"Chưa phát hiện User ID đang đăng nhập");
+        return;
+    }
+    [UIPasteboard generalPasteboard].string = uid;
+    ZLModShowToast([NSString stringWithFormat:@"Đã sao chép User ID: %@", uid]);
+}
+
+- (void)handleCleanModCache {
+    [[ZLModAntiRecallStore shared] pruneExpiredEntries];
+    ZLModClearLogs();
+    [self buildModel];
+    [self.tableView reloadData];
+    ZLModShowToast(@"Đã dọn sạch bộ nhớ đệm & nhật ký tạm của Zalo Mod");
 }
 
 #pragma mark - Hộp thoại chọn & xác nhận

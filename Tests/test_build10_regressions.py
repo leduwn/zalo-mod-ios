@@ -94,7 +94,10 @@ class Build10RegressionTests(unittest.TestCase):
         self.assertIn("specularRimGradient", glass)
         self.assertIn("tabBar:didSelectItem:", glass)
         self.assertIn("UIGlassEffect", glass)
-        self.assertIn("objc_msgSend)(glassCls, styleSel, 1)", glass)
+        self.assertIn("_UITabBarPlatterView", glass)
+        self.assertIn("_UILiquidLensView", glass)
+        self.assertIn("bottomEdgeEffect", glass)
+        self.assertIn("rawSystemSafeTop", glass)
         self.assertIn("ZSTabMeViewController", glass)
         self.assertIn("additionalSafeAreaInsets", glass)
         self.assertIn("~UIRectEdgeTop", glass)
@@ -136,6 +139,25 @@ class Build10RegressionTests(unittest.TestCase):
         self.assertIn("BasicSettingCellV2Object", settings)
         self.assertIn("attachToObject:navigationBlock:", settings)
         self.assertIn('@"Zalo Mod"', settings)
+
+    def test_build17_features_and_november_zalo_compatibility(self):
+        features = (SOURCES / "ZLModFeatures.m").read_text(encoding="utf-8")
+        theme = (SOURCES / "ZLModTheme.m").read_text(encoding="utf-8")
+        urifilter = (SOURCES / "ZLModURIFilter.m").read_text(encoding="utf-8")
+        anti = (SOURCES / "ZLModAntiRecall.m").read_text(encoding="utf-8")
+        compat = (SOURCES / "ZLModCompatibility.m").read_text(encoding="utf-8")
+        compat_json = (ROOT / "Resources" / "compatibility.json").read_text(encoding="utf-8")
+
+        for sym in ("kZLModAutoHDPhoto", "UXMediaPickerUnities", "getSavedPickerQuality", "changePickerQuality:fromEntrypoint:"):
+            self.assertIn(sym, features)
+        for sym in ("ZLModChatWallpaperManager", "BaseChatTVC", "applyBackGround:", "kZLModChatWallpaperDim"):
+            self.assertIn(sym, theme)
+        for sym in ("kZLModBlockQoS", "qos-talk.zaloapp.com", "/api/qos/"):
+            self.assertIn(sym, urifilter)
+        for sym in ("kZLModAntiRecallCompactBadge", "kZLModAntiRecallIgnoreSelf", "_isRecallDelByMySelf"):
+            self.assertIn(sym, anti)
+        self.assertIn("ZLModCoreHostAnchorsPresent", compat)
+        self.assertIn("261102", compat_json)
 
     def test_all_anchors_exist_in_local_zalo_binary_if_present(self):
         if not BINARY.is_file():

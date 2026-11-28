@@ -47,6 +47,7 @@ static BOOL ZLModTextLooksLikeRecallPlaceholder(NSString *text) {
     if (![text isKindOfClass:[NSString class]] || text.length == 0) return NO;
     return [text localizedCaseInsensitiveContainsString:@"thu hồi"] ||
            [text localizedCaseInsensitiveContainsString:@"recalled"] ||
+           [text hasPrefix:@"↩ Đã thu hồi"] ||
            [text hasPrefix:ZLModAntiRecallNoticePrefix];
 }
 
@@ -784,6 +785,9 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
 - (NSString *)formattedNoticeForGlobalId:(int64_t)globalId clientId:(int64_t)clientId {
     NSString *text = [self recalledTextForGlobalId:globalId clientId:clientId];
     if (text.length == 0) return nil;
+    if ([[ZLModPreferences shared] boolForKey:kZLModAntiRecallCompactBadge]) {
+        return [NSString stringWithFormat:@"↩ Đã thu hồi: %@", text];
+    }
     return [NSString stringWithFormat:@"%@ %@", ZLModAntiRecallNoticePrefix, text];
 }
 
@@ -1299,6 +1303,11 @@ static void ZLModCaptureRecalledEntity(id entity,
                                        int64_t explicitClientId,
                                        NSString *fallbackThreadId) {
     if (![[ZLModPreferences shared] boolForKey:kZLModAntiRecall]) return;
+    if (entity && [[ZLModPreferences shared] boolForKey:kZLModAntiRecallIgnoreSelf]) {
+        if (ZLModSafeBoolProperty(entity, sel_registerName("_isRecallDelByMySelf"), NO)) {
+            return;
+        }
+    }
     NSString *scope = ZLModCurrentAccountScope();
     if (scope.length == 0) return;
 

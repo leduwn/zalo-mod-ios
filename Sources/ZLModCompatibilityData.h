@@ -5,7 +5,9 @@ static NSArray<NSDictionary *> *ZLModSupportedHostRecords(void) {
     dispatch_once(&onceToken, ^{
         records = @[
         @{ @"version": @"261002", @"build": @"261002802", @"bundleIdentifiers": @[ @"vn.com.vng.zingalo", @"vn.com.vng.zingalo2" ] },
-        @{ @"version": @"261101", @"build": @"261101802", @"bundleIdentifiers": @[ @"vn.com.vng.zingalo", @"vn.com.vng.zingalo2" ] }
+        @{ @"version": @"261101", @"build": @"261101802", @"bundleIdentifiers": @[ @"vn.com.vng.zingalo", @"vn.com.vng.zingalo2" ] },
+        @{ @"version": @"261102", @"build": @"261102801", @"bundleIdentifiers": @[ @"vn.com.vng.zingalo", @"vn.com.vng.zingalo2" ] },
+        @{ @"version": @"261102", @"build": @"261102802", @"bundleIdentifiers": @[ @"vn.com.vng.zingalo", @"vn.com.vng.zingalo2" ] }
         ];
     });
     return records;

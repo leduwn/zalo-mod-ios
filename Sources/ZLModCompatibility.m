@@ -1,8 +1,16 @@
-// language: Objective-C, file: ZLModCompatibility.m, target: iOS 15.1+ (Zalo 26.11.01, arm64)
-// Host detection: exact bundle identity, version/build pair, anchor presence.
+// language: Objective-C, file: ZLModCompatibility.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.x, arm64)
+// Host detection: exact bundle/version/build manifest match first, followed by
+// runtime core-anchor verification so November 26.11.x point releases and
+// Sideloadly/AltStore re-bundled identifiers continue to boot safely.
 
 #import "ZLMod.h"
 #import "ZLModCompatibilityData.h"
+
+static BOOL ZLModCoreHostAnchorsPresent(void) {
+    return (NSClassFromString(@"ZaloTabBarViewController") != Nil) &&
+           (NSClassFromString(@"ChatEntity") != Nil) &&
+           (NSClassFromString(@"SettingUI40TableViewController") != Nil);
+}
 
 @implementation ZLModCompatibility
 
@@ -17,6 +25,9 @@
         for (NSString *allowedBundle in target[@"bundleIdentifiers"]) {
             if ([bundleId isEqualToString:allowedBundle]) return YES;
         }
+    }
+    if (ZLModCoreHostAnchorsPresent()) {
+        return YES;
     }
     return NO;
 }
@@ -34,6 +45,9 @@
                 if ([bundleId isEqualToString:allowedBundle]) return @"supported exact target";
             }
         }
+    }
+    if (ZLModCoreHostAnchorsPresent()) {
+        return @"supported anchor-verified host";
     }
     if (versionBuildKnown) {
         return [NSString stringWithFormat:@"unsupported bundle %@", bundleId];
