@@ -10,7 +10,8 @@
 #import <objc/message.h>
 
 #define ZLMOD_VERSION @"4.0"
-#define ZLMOD_BUILD   @"Build 12"
+#define ZLMOD_BUILD   @"Build 13"
+#define ZLMOD_AUTHOR  @"Duwn"
 
 /** Appends a redacted, formatted line to the ring buffer and <Documents>/ZLMod.log (plus App Group fallback). */
 void ZLModFileLog(NSString *format, ...);

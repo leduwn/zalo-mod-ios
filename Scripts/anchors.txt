@@ -81,10 +81,17 @@ sel	__basicBackupGDriveSectionZInstantData
 sel	getArrangedTableContent
 sel	updateTitleObjects
 sel	accountAndSecurityObject
+sel	themeObject
+sel	createBasicObjectWithTitle:icon:color:description:
+sel	attachToObject:navigationBlock:
+sel	tableView:didSelectRowAtIndexPath:
+sel	objectAtIndexPath:
 sel	viewDidAppear:
 sel	viewDidLayoutSubviews
 cls	SettingUI40TableViewController
 cls	BasicSettingUI40TableViewController
+cls	BasicSettingCellV2Object
+cls	BasicSettingTableViewAction
 cls	AccountSettingUI40ViewController
 cls	ZaloTabBarViewController
 cls	BaseChatTVC

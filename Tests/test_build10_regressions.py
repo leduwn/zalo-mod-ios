@@ -115,6 +115,19 @@ class Build10RegressionTests(unittest.TestCase):
         ):
             self.assertIn(symbol, anti, f"missing expected photo-recall symbol {symbol}")
 
+    def test_settings_entry_and_vietnamese_ui_with_author_credit(self):
+        settings = (SOURCES / "ZLModSettings.m").read_text(encoding="utf-8")
+        ui = (SOURCES / "ZLModUI.m").read_text(encoding="utf-8")
+        header = (SOURCES / "ZLMod.h").read_text(encoding="utf-8")
+        self.assertIn('#define ZLMOD_AUTHOR  @"Duwn"', header)
+        self.assertIn("ZLMOD_AUTHOR", ui)
+        self.assertIn('@"Tác giả"', ui)
+        self.assertIn('@"Zalo Mod"', ui)
+        self.assertIn("getArrangedTableContent", settings)
+        self.assertIn("BasicSettingCellV2Object", settings)
+        self.assertIn("attachToObject:navigationBlock:", settings)
+        self.assertIn('@"Zalo Mod"', settings)
+
     def test_all_anchors_exist_in_local_zalo_binary_if_present(self):
         if not BINARY.is_file():
             self.skipTest("dist/Zalo_binary not present in this environment")

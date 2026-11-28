@@ -37,7 +37,7 @@ static UITabBarAppearance *gSavedStandard = nil;
 static UITabBarAppearance *gSavedScrollEdge = nil;
 
 NSString *ZLModGlassMaterialDescription(void) {
-    return @"Apple iOS 26 native Liquid Glass capsule";
+    return @"Hiệu ứng kính mờ nổi chuẩn iOS 26";
 }
 
 @interface ZLModGlassBackdropView : UIView

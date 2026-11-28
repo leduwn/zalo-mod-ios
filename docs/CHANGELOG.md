@@ -4,6 +4,18 @@ Toàn bộ quá trình phát triển và các mốc phát hành của dự án Z
 
 ---
 
+## [Build 13] — 2026-11-28
+### Bổ sung mục "Zalo Mod" trong Cài đặt Zalo, Việt hóa & Tinh gọn toàn diện UI, ghi danh tác giả Duwn
+- **Sửa triệt để lỗi thiếu lối vào giao diện trong Cài đặt Zalo (`ZLModSettings.m`):**
+  - Xác định kiến trúc thực tế của `SettingUI40TableViewController` trên Zalo 26.10.02 kế thừa `UXViewController` (không phải `UITableViewController`), sử dụng `UXTableViewDataSource` và `BasicSettingTableViewAction` thông qua `-getArrangedTableContent` + `-attachToObject:navigationBlock:`.
+  - Tích hợp trực tiếp hàng **`Zalo Mod`** chuẩn `BasicSettingCellV2Object` ngay đầu mục **Cài đặt** (phía trên *Tài khoản và bảo mật*) kèm hook dự phòng trên `BasicSettingTableViewAction -tableView:didSelectRowAtIndexPath:`.
+- **Việt hóa tự nhiên, tinh gọn giao diện & ghi danh tác giả `Duwn` (`ZLModUI.m`, `ZLModTheme.m`, `ZLModGlass.m`):**
+  - Đổi tên màn hình chính thành **Zalo Mod**, bổ sung biểu tượng SF Symbols trực quan cho từng mục, Việt hóa toàn bộ tiêu đề, mô tả, chủ đề giao diện và các màn hình con.
+  - Sắp xếp lại thành 6 nhóm mạch lạc (*Giao diện*, *Tin nhắn & Chống thu hồi*, *Quyền riêng tư*, *Tiện ích & Chặn quảng cáo*, *Khôi phục tính năng ẩn*, *Thông tin Zalo Mod*), hiển thị đầy đủ các tính năng thiết yếu và gộp gọn thông tin kỹ thuật/log vào mục *Trạng thái & Nhật ký hệ thống*.
+  - Thêm mục **Tác giả: Duwn** trong phần **Thông tin Zalo Mod**.
+
+---
+
 ## [Build 12] — 2026-11-28
 ### Sửa triệt để Deadlock `0x8BADF00D` khi thu hồi ảnh & Thiết kế lại Tab Bar chuẩn Apple iOS 26 Native
 - **Sửa lỗi treo/văng app (`0x8BADF00D`) khi thu hồi hình ảnh:**

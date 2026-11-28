@@ -106,11 +106,11 @@ static NSArray<UIWindow *> *ZLModAllApplicationWindows(void) {
 }
 
 - (NSString *)displayNameForPreset:(NSString *)presetId {
-    if (!presetId || presetId.length == 0) return @"Mặc định hệ thống (Tắt)";
-    if ([presetId isEqualToString:@"classic_blue"]) return @"Zalo Classic Blue (#0068FF)";
-    if ([presetId isEqualToString:@"dark_oled"]) return @"Dark OLED (#0A84FF)";
-    if ([presetId isEqualToString:@"pure_black"]) return @"Pure Black (#30D158)";
-    if ([presetId isEqualToString:@"ocean_teal"]) return @"Ocean Teal (#00B4D8)";
+    if (!presetId || presetId.length == 0) return @"Mặc định hệ thống";
+    if ([presetId isEqualToString:@"classic_blue"]) return @"Xanh Zalo cổ điển (#0068FF)";
+    if ([presetId isEqualToString:@"dark_oled"]) return @"Tối dịu OLED (#0A84FF)";
+    if ([presetId isEqualToString:@"pure_black"]) return @"Đen tuyền (#30D158)";
+    if ([presetId isEqualToString:@"ocean_teal"]) return @"Xanh ngọc đại dương (#00B4D8)";
     return presetId;
 }
 

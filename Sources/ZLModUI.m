@@ -1,18 +1,25 @@
 // language: Objective-C, file: ZLModUI.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.01, arm64)
-// ZLMod Customize dashboard and child management screens:
-//   - ZLModConversationPoliciesViewController (per-conversation Seen/Typing/Unread)
-//   - ZLModAntiRecallHistoryViewController (local Ghost Preview history & clear)
-//   - ZLModQuickRepliesViewController (template CRUD, reorder, safe composer insert)
-//   - ZLModPrivateNotesViewController (encrypted per-conversation notes)
-//   - ZLModModuleStatusViewController (live HOOK_INSTALLED / NOT_INSTALLED status)
-//   - ZLModLogViewerController (redacted bounded log viewer + clear)
+// Zalo Mod Vietnamese settings dashboard and child management screens:
+//   - ZLModConversationPoliciesViewController (tùy chỉnh từng hội thoại)
+//   - ZLModAntiRecallHistoryViewController (lịch sử tin nhắn & ảnh đã thu hồi)
+//   - ZLModQuickRepliesViewController (mẫu trả lời nhanh)
+//   - ZLModPrivateNotesViewController (ghi chú riêng tư mã hóa)
+//   - ZLModDiagnosticsViewController (trạng thái mô-đun & nhật ký hệ thống)
 
 #import "ZLMod.h"
 #import <QuartzCore/QuartzCore.h>
 
 extern NSString *ZLModGlassMaterialDescription(void);
 
-#pragma mark - 1. Per-Conversation Policies Viewer
+static UIImage *ZLModSettingsSymbolIcon(NSString *symbolName) {
+    if (symbolName.length == 0) return nil;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:17.0
+                                                                                      weight:UIImageSymbolWeightMedium];
+    UIImage *img = [UIImage systemImageNamed:symbolName withConfiguration:cfg];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+#pragma mark - 1. Tùy chỉnh từng hội thoại
 
 @interface ZLModConversationPoliciesViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *entries;
@@ -22,7 +29,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Per-Conversation Policies";
+    self.title = @"Tùy chỉnh từng hội thoại";
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"Xóa tất cả"
                                          style:UIBarButtonItemStylePlain
@@ -38,7 +45,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 }
 
 - (void)clearAllTapped:(__unused id)sender {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Đặt lại chính sách hội thoại?"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Đặt lại tùy chỉnh hội thoại?"
                                                                    message:@"Xóa toàn bộ thiết lập Ẩn đã xem, Ẩn đang nhập và Chấm xanh chưa đọc của tài khoản hiện tại."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
@@ -47,7 +54,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
                                             handler:^(__unused UIAlertAction *action) {
         [[ZLModConversationPolicyStore shared] resetPoliciesForCurrentAccount];
         [self reloadEntries];
-        ZLModShowToast(@"Đã đặt lại chính sách hội thoại");
+        ZLModShowToast(@"Đã đặt lại tùy chỉnh hội thoại");
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -61,7 +68,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 }
 
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(__unused NSInteger)section {
-    return @"Mẹo: Nhấn giữ vào một cuộc trò chuyện bất kỳ ở danh sách tin nhắn Zalo để bật/tắt Ẩn đã xem, Ẩn đang nhập, Đánh dấu chưa đọc (Chấm xanh) hoặc Ghi chú riêng tư.";
+    return @"Mẹo: Nhấn giữ vào một cuộc trò chuyện bất kỳ ở danh sách tin nhắn Zalo để bật/tắt nhanh Ẩn đã xem, Ẩn đang nhập, Đánh dấu chưa đọc hoặc Ghi chú riêng tư.";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -120,7 +127,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
 @end
 
-#pragma mark - 2. Anti-Recall Local History Viewer
+#pragma mark - 2. Lịch sử tin nhắn thu hồi
 
 @interface ZLModAntiRecallHistoryViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *entries;
@@ -130,7 +137,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Ghost Preview History";
+    self.title = @"Lịch sử tin nhắn thu hồi";
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"Xóa lịch sử"
                                          style:UIBarButtonItemStylePlain
@@ -147,7 +154,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
 - (void)clearTapped:(__unused id)sender {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Xóa bản sao tin nhắn thu hồi?"
-                                                                   message:@"Xóa toàn bộ lịch sử Ghost Preview đã mã hóa của tài khoản hiện tại."
+                                                                   message:@"Xóa toàn bộ lịch sử văn bản và hình ảnh đã thu hồi của tài khoản hiện tại."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Xóa sạch"
@@ -155,7 +162,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
                                             handler:^(__unused UIAlertAction *action) {
         [[ZLModAntiRecallStore shared] clearCurrentAccountHistory];
         [self reloadEntries];
-        ZLModShowToast(@"Đã xóa lịch sử Anti-Recall");
+        ZLModShowToast(@"Đã xóa lịch sử chống thu hồi");
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -169,13 +176,13 @@ extern NSString *ZLModGlassMaterialDescription(void);
 }
 
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(__unused NSInteger)section {
-    return @"Dữ liệu được mã hóa AES-256-CBC + HMAC-SHA256 bằng khóa trong iOS Keychain và tự động hết hạn sau 14 ngày. Chạm vào một dòng để giải mã và xem nội dung.";
+    return @"Văn bản và ảnh thu hồi được mã hóa cục bộ trên máy (tự xóa sau 14 ngày). Chạm vào một mục để xem nội dung hoặc lưu ảnh.";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (self.entries.count == 0) {
         UITableViewCell *empty = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        empty.textLabel.text = @"Chưa có bản sao tin nhắn thu hồi nào";
+        empty.textLabel.text = @"Chưa có tin nhắn thu hồi nào được lưu";
         empty.textLabel.textColor = [UIColor secondaryLabelColor];
         empty.selectionStyle = UITableViewCellSelectionStyleNone;
         return empty;
@@ -190,7 +197,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
     NSDictionary *rec = self.entries[(NSUInteger)indexPath.row];
     NSDate *savedDate = [NSDate dateWithTimeIntervalSince1970:[rec[@"savedAt"] doubleValue]];
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    fmt.dateFormat = @"HH:mm dd/MM/yyyy";
 
     BOOL hasPhoto = [rec[@"hasPhoto"] boolValue];
     UIImage *thumb = hasPhoto ? [[ZLModAntiRecallStore shared] revealImageForEntryKey:rec[@"key"]] : nil;
@@ -200,11 +207,11 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
     cell.textLabel.text = [NSString stringWithFormat:@"%@Hội thoại %@ • Người gửi %@",
                            hasPhoto ? @"🖼 " : @"",
-                           rec[@"threadHash"] ?: @"none",
-                           rec[@"senderHash"] ?: @"none"];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"Lưu lúc %@ (%@)",
+                           rec[@"threadHash"] ?: @"ẩn",
+                           rec[@"senderHash"] ?: @"ẩn"];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"Lưu lúc %@ • %@",
                                  [fmt stringFromDate:savedDate],
-                                 hasPhoto ? @"Chạm để xem / lưu ảnh" : @"Chạm để giải mã"];
+                                 hasPhoto ? @"Chạm để xem / lưu ảnh" : @"Chạm để xem nội dung"];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -225,10 +232,10 @@ extern NSString *ZLModGlassMaterialDescription(void);
     }
 
     if (!revealed) {
-        revealed = @"Không thể giải mã bản ghi này (khóa hoặc ngữ cảnh không khớp).";
+        revealed = @"Không thể giải mã bản ghi này (khóa hoặc tài khoản không khớp).";
     }
 
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Bản sao cục bộ"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Nội dung đã thu hồi"
                                                                    message:revealed
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Sao chép"
@@ -243,7 +250,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
 @end
 
-#pragma mark - 3. Quick Replies View Controller
+#pragma mark - 3. Mẫu trả lời nhanh
 
 @interface ZLModQuickRepliesViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSString *> *templates;
@@ -253,7 +260,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Quick Reply Templates";
+    self.title = @"Mẫu trả lời nhanh";
     UIBarButtonItem *addBtn = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
                                                                             target:self
                                                                             action:@selector(addTapped:)];
@@ -268,7 +275,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
 - (void)addTapped:(__unused id)sender {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Thêm mẫu trả lời nhanh"
-                                                                   message:@"Nội dung chỉ được điền vào ô nhập tin nhắn, không bao giờ tự động gửi."
+                                                                   message:@"Nội dung chỉ được điền vào ô nhập tin nhắn, không tự động gửi."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"Nhập nội dung mẫu...";
@@ -295,7 +302,7 @@ extern NSString *ZLModGlassMaterialDescription(void);
 }
 
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return (section == 0) ? @"Mẫu câu (Chạm để chèn vào khung chat hoặc sửa)" : @"Tác vụ";
+    return (section == 0) ? @"Danh sách mẫu câu (Chạm để chèn hoặc sửa)" : @"Khôi phục";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -377,7 +384,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
             ZLModShowToast(@"Đã điền vào khung nhập tin nhắn");
         } else {
             [UIPasteboard generalPasteboard].string = templateText;
-            ZLModShowToast(@"Không có khung chat đang mở — đã sao chép vào bộ nhớ tạm");
+            ZLModShowToast(@"Đã sao chép mẫu câu vào bộ nhớ tạm");
         }
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Chỉnh sửa mẫu câu..."
@@ -417,7 +424,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 @end
 
-#pragma mark - 4. Encrypted Private Notes Viewer
+#pragma mark - 4. Ghi chú riêng tư
 
 @interface ZLModPrivateNotesViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *entries;
@@ -427,7 +434,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Encrypted Private Notes";
+    self.title = @"Ghi chú riêng tư";
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"Xóa tất cả"
                                          style:UIBarButtonItemStylePlain
@@ -485,7 +492,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     }
     NSDictionary *entry = self.entries[(NSUInteger)indexPath.row];
     cell.textLabel.text = entry[@"note"] ?: @"";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"Hội thoại: %@", entry[@"threadHash"] ?: @"none"];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"Hội thoại: %@", entry[@"threadHash"] ?: @"ẩn"];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -505,113 +512,91 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 @end
 
-#pragma mark - 5. Module Status Viewer
+#pragma mark - 5. Trạng thái & Nhật ký hệ thống (Gộp gọn gàng)
 
-@interface ZLModModuleStatusViewController : UITableViewController
+@interface ZLModDiagnosticsViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSString *> *moduleNames;
 @property (nonatomic, strong) NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *statuses;
-@end
-
-@implementation ZLModModuleStatusViewController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"Module Hook Status";
-    self.statuses = ZLModAllModuleStatuses();
-    self.moduleNames = [[self.statuses allKeys] sortedArrayUsingSelector:@selector(compare:)];
-}
-
-- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView {
-    return 1;
-}
-
-- (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(__unused NSInteger)section {
-    return (NSInteger)self.moduleNames.count;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellId = @"ZLModStatusCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId];
-    }
-    NSString *name = self.moduleNames[(NSUInteger)indexPath.row];
-    NSDictionary *info = self.statuses[name];
-    NSString *status = info[@"status"] ?: ZLModModuleStatusNotInstalled;
-    NSString *detail = info[@"detail"] ?: @"";
-
-    cell.textLabel.text = [NSString stringWithFormat:@"%@ — %@", name, status];
-    cell.detailTextLabel.text = detail;
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    return cell;
-}
-
-@end
-
-#pragma mark - 6. Redacted Log Viewer
-
-@interface ZLModLogViewerController : UITableViewController
 @property (nonatomic, strong) NSArray<NSString *> *lines;
 @end
 
-@implementation ZLModLogViewerController
+@implementation ZLModDiagnosticsViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Runtime Logs (Redacted)";
+    self.title = @"Trạng thái & Nhật ký";
     UIBarButtonItem *copyBtn = [[UIBarButtonItem alloc] initWithTitle:@"Sao chép"
                                                                 style:UIBarButtonItemStylePlain
                                                                target:self
                                                                action:@selector(copyLogs:)];
-    UIBarButtonItem *clearBtn = [[UIBarButtonItem alloc] initWithTitle:@"Xóa"
+    UIBarButtonItem *clearBtn = [[UIBarButtonItem alloc] initWithTitle:@"Xóa nhật ký"
                                                                  style:UIBarButtonItemStylePlain
                                                                 target:self
                                                                 action:@selector(clearLogs:)];
     self.navigationItem.rightBarButtonItems = @[clearBtn, copyBtn];
-    [self reloadLogs];
+    [self reloadDiagnostics];
 }
 
-- (void)reloadLogs {
-    self.lines = ZLModReadRecentLogs(200);
+- (void)reloadDiagnostics {
+    self.statuses = ZLModAllModuleStatuses();
+    self.moduleNames = [[self.statuses allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    self.lines = ZLModReadRecentLogs(150);
     [self.tableView reloadData];
 }
 
 - (void)copyLogs:(__unused id)sender {
     NSString *joined = [self.lines componentsJoinedByString:@"\n"];
     [UIPasteboard generalPasteboard].string = joined ?: @"";
-    ZLModShowToast(@"Đã sao chép log vào bộ nhớ tạm");
+    ZLModShowToast(@"Đã sao chép nhật ký vào bộ nhớ tạm");
 }
 
 - (void)clearLogs:(__unused id)sender {
     ZLModClearLogs();
-    [self reloadLogs];
-    ZLModShowToast(@"Đã xóa bộ đệm log");
+    [self reloadDiagnostics];
+    ZLModShowToast(@"Đã xóa nhật ký");
 }
 
 - (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView {
-    return 1;
+    return 2;
 }
 
-- (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(__unused NSInteger)section {
+- (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return (NSInteger)self.moduleNames.count;
     return (NSInteger)MAX(self.lines.count, (NSUInteger)1);
 }
 
-- (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(__unused NSInteger)section {
-    return ZLModPrimaryLogPath();
+- (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"Mô-đun hệ thống";
+    return @"Nhật ký hoạt động gần đây";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellId = @"ZLModLogLineCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
+    if (indexPath.section == 0) {
+        static NSString *statusCellId = @"ZLModStatusCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:statusCellId];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:statusCellId];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        NSString *name = self.moduleNames[(NSUInteger)indexPath.row];
+        NSDictionary *info = self.statuses[name];
+        BOOL active = [info[@"status"] isEqualToString:ZLModModuleStatusHookInstalled];
+        cell.textLabel.text = [NSString stringWithFormat:@"%@ • %@", name, active ? @"Đang hoạt động" : @"Chưa kích hoạt"];
+        cell.detailTextLabel.text = info[@"detail"] ?: @"";
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        return cell;
+    }
+
+    static NSString *logCellId = @"ZLModLogLineCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:logCellId];
     if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cellId];
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:logCellId];
         cell.textLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
         cell.textLabel.numberOfLines = 0;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     if (self.lines.count == 0) {
-        cell.textLabel.text = @"Log trống";
+        cell.textLabel.text = @"Nhật ký trống";
         cell.textLabel.textColor = [UIColor secondaryLabelColor];
     } else {
         cell.textLabel.text = self.lines[(NSUInteger)indexPath.row];
@@ -622,7 +607,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 @end
 
-#pragma mark - 7. Main ZLModSettingsViewController
+#pragma mark - 6. Màn hình chính Zalo Mod
 
 @interface ZLModSettingsViewController ()
 @property (nonatomic, strong) NSArray<NSDictionary *> *model;
@@ -632,22 +617,26 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 + (instancetype)make {
     ZLModSettingsViewController *vc = [[ZLModSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    vc.title = @"ZLMod Customize";
+    vc.title = @"Zalo Mod";
     return vc;
 }
 
 + (void)pushFrom:(UIViewController *)host {
     ZLModSettingsViewController *dash = [ZLModSettingsViewController make];
     UINavigationController *nav = host.navigationController;
+    if (!nav && [host isKindOfClass:[UINavigationController class]]) {
+        nav = (UINavigationController *)host;
+    }
     if (nav) {
         [nav pushViewController:dash animated:YES];
         return;
     }
     UINavigationController *wrapper = [[UINavigationController alloc] initWithRootViewController:dash];
     dash.navigationItem.leftBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                      target:dash
-                                                      action:@selector(dismissSelf:)];
+        [[UIBarButtonItem alloc] initWithTitle:@"Đóng"
+                                         style:UIBarButtonItemStyleDone
+                                        target:dash
+                                        action:@selector(dismissSelf:)];
     wrapper.modalPresentationStyle = UIModalPresentationFormSheet;
     [host presentViewController:wrapper animated:YES completion:nil];
 }
@@ -660,7 +649,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     [super viewDidLoad];
     [self buildModel];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 52.0;
+    self.tableView.estimatedRowHeight = 54.0;
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(externalStateDidChange:) name:ZLModConversationPolicyDidChangeNotification object:nil];
@@ -690,64 +679,99 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     NSString *tintLabel = ([themeMgr customTintHex].length > 0) ? [themeMgr customTintHex] : @"Mặc định";
 
     NSArray *appearance = @[
-        @{ @"title": @"Liquid Glass Tab Bar", @"subtitle": ZLModGlassMaterialDescription(),
+        @{ @"title": @"Thanh điều hướng Liquid Glass",
+           @"subtitle": ZLModGlassMaterialDescription(),
+           @"icon": @"dock.rectangle",
            @"key": kZLModGlassTabBar, @"switch": @YES },
-        @{ @"title": @"Theme Preset", @"value": presetLabel, @"action": @"theme_preset" },
-        @{ @"title": @"Custom Accent Tint (#HEX)", @"value": tintLabel, @"action": @"theme_tint" },
-    ];
-
-    NSArray *privacy = @[
-        @{ @"title": @"Hide Typing Indicator", @"subtitle": @"Không gửi trạng thái đang nhập (Toàn cục)", @"key": kZLModHideTyping, @"switch": @YES },
-        @{ @"title": @"Control Seen Status", @"subtitle": @"Không gửi thông báo đã xem tin nhắn (Toàn cục)", @"key": kZLModHideSeen, @"switch": @YES },
-        @{ @"title": @"Control Read Receipts", @"subtitle": @"Không gửi biên nhận đã đọc lên máy chủ", @"key": kZLModHideReadReceipts, @"switch": @YES },
-        @{ @"title": @"Disable Tracking & Analytics", @"subtitle": @"Chặn endpoint tracking của Zalo", @"key": kZLModBlockTracking, @"switch": @YES },
-        @{ @"title": @"Disable Firebase Collection", @"subtitle": @"Tắt thu thập Firebase Analytics/Performance", @"key": kZLModBlockFirebase, @"switch": @YES },
-    ];
-
-    NSUInteger policyCount = [[ZLModConversationPolicyStore shared] customizedCountForCurrentAccount];
-    NSArray *perConversation = @[
-        @{ @"title": @"Per-Conversation Policies",
-           @"value": [NSString stringWithFormat:@"%lu hội thoại", (unsigned long)policyCount],
-           @"action": @"conv_policies" },
+        @{ @"title": @"Chủ đề giao diện",
+           @"value": presetLabel,
+           @"icon": @"paintbrush",
+           @"action": @"theme_preset" },
+        @{ @"title": @"Màu nhấn tùy chỉnh (#HEX)",
+           @"value": tintLabel,
+           @"icon": @"paintpalette",
+           @"action": @"theme_tint" },
     ];
 
     NSUInteger recallCount = [[ZLModAntiRecallStore shared] preservedCountForCurrentAccount];
+    NSTimeInterval delaySec = [[ZLModDelaySendManager shared] delayDuration];
     NSArray *messaging = @[
-        @{ @"title": @"Anti-Recall (Ghost Preview)",
-           @"subtitle": @"Giữ bản sao mã hóa cục bộ khi đối phương thu hồi tin nhắn (TTL 14 ngày)",
+        @{ @"title": @"Chống thu hồi tin nhắn & ảnh",
+           @"subtitle": @"Giữ lại văn bản và ảnh gốc khi đối phương thu hồi",
+           @"icon": @"arrow.uturn.backward.circle",
            @"key": kZLModAntiRecall, @"switch": @YES },
-        @{ @"title": @"Ghost Preview History",
-           @"value": [NSString stringWithFormat:@"%lu bản ghi", (unsigned long)recallCount],
+        @{ @"title": @"Lịch sử tin nhắn thu hồi",
+           @"value": [NSString stringWithFormat:@"%lu mục", (unsigned long)recallCount],
+           @"icon": @"clock.arrow.circlepath",
            @"action": @"antirecall_history" },
+        @{ @"title": @"Hoãn gửi tin nhắn",
+           @"subtitle": @"Hiện thanh Hủy gửi trước khi tin nhắn được phát đi",
+           @"icon": @"timer",
+           @"key": kZLModDelaySend, @"switch": @YES },
+        @{ @"title": @"Thời gian hoãn gửi",
+           @"value": [NSString stringWithFormat:@"%.0f giây", delaySec],
+           @"icon": @"hourglass",
+           @"action": @"delay_duration" },
     ];
 
-    NSTimeInterval delaySec = [[ZLModDelaySendManager shared] delayDuration];
+    NSUInteger policyCount = [[ZLModConversationPolicyStore shared] customizedCountForCurrentAccount];
+    NSArray *privacy = @[
+        @{ @"title": @"Ẩn trạng thái đã xem",
+           @"subtitle": @"Không báo \"Đã xem\" khi đọc tin nhắn",
+           @"icon": @"eye.slash",
+           @"key": kZLModHideSeen, @"switch": @YES },
+        @{ @"title": @"Ẩn trạng thái đang nhập",
+           @"subtitle": @"Không hiện \"Đang soạn tin...\" với người khác",
+           @"icon": @"keyboard.chevron.compact.down",
+           @"key": kZLModHideTyping, @"switch": @YES },
+        @{ @"title": @"Chặn biên nhận đã đọc",
+           @"subtitle": @"Không gửi xác nhận đã đọc lên máy chủ",
+           @"icon": @"checkmark.circle.badge.xmark",
+           @"key": kZLModHideReadReceipts, @"switch": @YES },
+        @{ @"title": @"Tùy chỉnh từng hội thoại",
+           @"value": [NSString stringWithFormat:@"%lu hội thoại", (unsigned long)policyCount],
+           @"icon": @"person.2",
+           @"action": @"conv_policies" },
+    ];
+
     NSUInteger quickCount = [[ZLModQuickReplyStore shared] quickReplies].count;
     NSUInteger notesCount = [[ZLModPrivateNotesStore shared] allEntriesForCurrentAccount].count;
-    NSArray *utilities = @[
-        @{ @"title": @"Delay Send Undo",
-           @"subtitle": @"Hoãn gửi tin nhắn kèm thanh Hủy gửi trước khi phát đi",
-           @"key": kZLModDelaySend, @"switch": @YES },
-        @{ @"title": @"Delay Duration",
-           @"value": [NSString stringWithFormat:@"%.0f giây", delaySec],
-           @"action": @"delay_duration" },
-        @{ @"title": @"Quick Reply Templates",
+    NSArray *utilitiesAndAds = @[
+        @{ @"title": @"Mẫu trả lời nhanh",
            @"value": [NSString stringWithFormat:@"%lu mẫu", (unsigned long)quickCount],
+           @"icon": @"text.bubble",
            @"action": @"quick_replies" },
-        @{ @"title": @"Encrypted Private Notes",
+        @{ @"title": @"Ghi chú riêng tư",
            @"value": [NSString stringWithFormat:@"%lu ghi chú", (unsigned long)notesCount],
+           @"icon": @"lock.doc",
            @"action": @"private_notes" },
-    ];
-
-    NSArray *ads = @[
-        @{ @"title": @"Hide Ads", @"subtitle": @"Ẩn thành phần quảng cáo trong giao diện", @"key": kZLModHideAds, @"switch": @YES },
-        @{ @"title": @"Block Ad Requests", @"subtitle": @"Chặn endpoint quảng cáo (zpads, ads api)", @"key": kZLModBlockAdRequests, @"switch": @YES },
+        @{ @"title": @"Ẩn quảng cáo trong ứng dụng",
+           @"subtitle": @"Ẩn các thẻ quảng cáo trên bảng tin và danh sách",
+           @"icon": @"nosign",
+           @"key": kZLModHideAds, @"switch": @YES },
+        @{ @"title": @"Chặn tải quảng cáo mạng",
+           @"subtitle": @"Chặn kết nối tới máy chủ phân phối quảng cáo",
+           @"icon": @"shield.lefthalf.filled",
+           @"key": kZLModBlockAdRequests, @"switch": @YES },
+        @{ @"title": @"Chặn theo dõi & phân tích",
+           @"subtitle": @"Tắt thu thập dữ liệu sử dụng và chẩn đoán nền",
+           @"icon": @"hand.raised",
+           @"key": kZLModBlockTracking, @"switch": @YES },
     ];
 
     NSArray *features = @[
-        @{ @"title": @"Profile Music", @"subtitle": @"Khôi phục nhạc trang cá nhân", @"key": kZLModRestoreProfileMusic, @"switch": @YES },
-        @{ @"title": @"Google Drive Backup", @"subtitle": @"Khôi phục mục sao lưu Google Drive", @"key": kZLModRestoreGDrive, @"switch": @YES },
-        @{ @"title": @"More Tab", @"subtitle": @"Khôi phục tab More (enable_tabmore)", @"key": kZLModRestoreMoreTab, @"switch": @YES },
+        @{ @"title": @"Nhạc trang cá nhân",
+           @"subtitle": @"Khôi phục mục cài nhạc nền trên trang cá nhân",
+           @"icon": @"music.note",
+           @"key": kZLModRestoreProfileMusic, @"switch": @YES },
+        @{ @"title": @"Sao lưu Google Drive",
+           @"subtitle": @"Hiện lại tùy chọn sao lưu dữ liệu qua Google Drive",
+           @"icon": @"externaldrive.badge.icloud",
+           @"key": kZLModRestoreGDrive, @"switch": @YES },
+        @{ @"title": @"Tab Mở rộng",
+           @"subtitle": @"Bật lại tab mở rộng ẩn trên thanh điều hướng",
+           @"icon": @"square.grid.2x2",
+           @"key": kZLModRestoreMoreTab, @"switch": @YES },
     ];
 
     NSDictionary *statuses = ZLModAllModuleStatuses();
@@ -757,39 +781,39 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
             installedModules++;
         }
     }
-    NSString *scope = ZLModCurrentAccountScope() ?: @"unidentified (fail-closed)";
-    NSArray *diagnostics = @[
-        @{ @"title": @"Module Hook Status",
-           @"value": [NSString stringWithFormat:@"%lu/%lu active", (unsigned long)installedModules, (unsigned long)statuses.count],
-           @"action": @"module_status" },
-        @{ @"title": @"Runtime Log Viewer",
-           @"value": [NSString stringWithFormat:@"%lu dòng", (unsigned long)ZLModReadRecentLogs(200).count],
-           @"action": @"log_viewer" },
-        @{ @"title": @"Active Account Scope", @"value": scope },
-        @{ @"title": @"Reset All ZLMod Settings", @"value": @"Đặt lại", @"action": @"reset_all" },
-    ];
+    NSString *hostVer = [ZLModCompatibility hostVersion];
+    NSString *reason = [ZLModCompatibility supportReason];
+    NSString *zaloStatus = [ZLModCompatibility hostSupported]
+        ? [NSString stringWithFormat:@"%@ (Tương thích)", hostVer]
+        : [NSString stringWithFormat:@"%@ (%@)", hostVer, reason];
 
     NSArray *about = @[
-        @{ @"title": @"Version", @"value": [NSString stringWithFormat:@"%@ (%@)", ZLMOD_VERSION, ZLMOD_BUILD] },
-        @{ @"title": @"Zalo", @"value": [ZLModCompatibility hostVersion] },
-        @{ @"title": @"Compatibility", @"value": [ZLModCompatibility supportReason] },
-        @{ @"title": @"Settings anchor", @"value": [ZLModCompatibility anchorExists:@"SettingUI40TableViewController"] ? @"✔︎ SettingUI40TableViewController" : @"—" },
-        @{ @"title": @"Tab bar anchor", @"value": [ZLModCompatibility anchorExists:@"ZaloTabBarViewController"] ? @"✔︎ ZaloTabBarViewController" : @"—" },
-        @{ @"title": @"Inbox menu anchor", @"value": [ZLModCompatibility anchorExists:@"InboxContextMenuManager"] ? @"✔︎ InboxContextMenuManager" : @"—" },
-        @{ @"title": @"Chat VC anchor", @"value": [ZLModCompatibility anchorExists:@"BaseChatTVC"] ? @"✔︎ BaseChatTVC" : @"—" },
-        @{ @"title": @"Anti-Recall anchor", @"value": [ZLModCompatibility anchorExists:@"ConversationModel"] ? @"✔︎ ConversationModel" : @"—" },
+        @{ @"title": @"Tác giả",
+           @"value": ZLMOD_AUTHOR,
+           @"icon": @"person.crop.circle.badge.checkmark" },
+        @{ @"title": @"Phiên bản Mod",
+           @"value": [NSString stringWithFormat:@"%@ (%@)", ZLMOD_VERSION, ZLMOD_BUILD],
+           @"icon": @"sparkles" },
+        @{ @"title": @"Phiên bản Zalo",
+           @"value": zaloStatus,
+           @"icon": @"checkmark.seal" },
+        @{ @"title": @"Trạng thái & Nhật ký hệ thống",
+           @"value": [NSString stringWithFormat:@"%lu/%lu hoạt động", (unsigned long)installedModules, (unsigned long)statuses.count],
+           @"icon": @"waveform.path.ecg",
+           @"action": @"diagnostics" },
+        @{ @"title": @"Đặt lại mặc định Zalo Mod",
+           @"value": @"",
+           @"icon": @"arrow.counterclockwise",
+           @"action": @"reset_all" },
     ];
 
     self.model = @[
-        @{ @"header": @"Appearance & Theme", @"rows": appearance },
-        @{ @"header": @"Privacy (Global)", @"rows": privacy },
-        @{ @"header": @"Per-Conversation Privacy & Unread", @"rows": perConversation },
-        @{ @"header": @"Messaging & Anti-Recall", @"rows": messaging },
-        @{ @"header": @"Utilities", @"rows": utilities },
-        @{ @"header": @"Ad Blocking", @"rows": ads },
-        @{ @"header": @"Feature Restoration", @"rows": features },
-        @{ @"header": @"Diagnostics & Maintenance", @"rows": diagnostics },
-        @{ @"header": @"About ZLMod", @"rows": about },
+        @{ @"header": @"Giao diện", @"rows": appearance },
+        @{ @"header": @"Tin nhắn & Chống thu hồi", @"rows": messaging },
+        @{ @"header": @"Quyền riêng tư", @"rows": privacy },
+        @{ @"header": @"Tiện ích & Chặn quảng cáo", @"rows": utilitiesAndAds },
+        @{ @"header": @"Khôi phục tính năng ẩn", @"rows": features },
+        @{ @"header": @"Thông tin Zalo Mod", @"rows": about },
     ];
 }
 
@@ -811,11 +835,14 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     NSDictionary *row = self.model[(NSUInteger)indexPath.section][@"rows"][(NSUInteger)indexPath.row];
     NSString *key = row[@"key"];
     NSString *action = row[@"action"];
+    UIImage *icon = ZLModSettingsSymbolIcon(row[@"icon"]);
 
     if (key) {
         static NSString *cellId = @"ZLModSwitchCell";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId];
+        cell.imageView.image = icon;
+        cell.imageView.tintColor = [UIColor systemBlueColor];
         cell.textLabel.text = row[@"title"];
         cell.detailTextLabel.text = row[@"subtitle"];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
@@ -839,12 +866,15 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
         static NSString *actionId = @"ZLModActionCell";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:actionId];
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:actionId];
+        cell.imageView.image = icon;
         cell.textLabel.text = row[@"title"];
         cell.detailTextLabel.text = row[@"value"];
         if ([action isEqualToString:@"reset_all"]) {
+            cell.imageView.tintColor = [UIColor systemRedColor];
             cell.textLabel.textColor = [UIColor systemRedColor];
             cell.accessoryType = UITableViewCellAccessoryNone;
         } else {
+            cell.imageView.tintColor = [UIColor systemBlueColor];
             cell.textLabel.textColor = [UIColor labelColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
@@ -855,6 +885,8 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     static NSString *infoId = @"ZLModInfoCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:infoId];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:infoId];
+    cell.imageView.image = icon;
+    cell.imageView.tintColor = [UIColor systemBlueColor];
     cell.textLabel.text = row[@"title"];
     cell.textLabel.textColor = [UIColor labelColor];
     cell.detailTextLabel.text = row[@"value"];
@@ -887,23 +919,20 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     } else if ([action isEqualToString:@"private_notes"]) {
         ZLModPrivateNotesViewController *vc = [[ZLModPrivateNotesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
         [self.navigationController pushViewController:vc animated:YES];
-    } else if ([action isEqualToString:@"module_status"]) {
-        ZLModModuleStatusViewController *vc = [[ZLModModuleStatusViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-        [self.navigationController pushViewController:vc animated:YES];
-    } else if ([action isEqualToString:@"log_viewer"]) {
-        ZLModLogViewerController *vc = [[ZLModLogViewerController alloc] initWithStyle:UITableViewStylePlain];
+    } else if ([action isEqualToString:@"diagnostics"]) {
+        ZLModDiagnosticsViewController *vc = [[ZLModDiagnosticsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
         [self.navigationController pushViewController:vc animated:YES];
     } else if ([action isEqualToString:@"reset_all"]) {
         [self presentResetAllConfirmation];
     }
 }
 
-#pragma mark - Action sheets & dialogs
+#pragma mark - Hộp thoại chọn & xác nhận
 
 - (void)presentThemePresetPickerFromIndexPath:(NSIndexPath *)indexPath {
     ZLModThemeManager *mgr = [ZLModThemeManager shared];
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Chọn Theme Preset"
-                                                                   message:@"Mặc định hệ thống sẽ giữ nguyên hoàn toàn giao diện gốc của Zalo."
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Chọn chủ đề giao diện"
+                                                                   message:@"Chọn \"Mặc định hệ thống\" để giữ nguyên hoàn toàn giao diện gốc của Zalo."
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     for (NSString *presetId in [mgr availablePresetIds]) {
         NSString *title = [mgr displayNameForPreset:presetId];
@@ -927,7 +956,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 - (void)presentThemeTintEditor {
     ZLModThemeManager *mgr = [ZLModThemeManager shared];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Màu nhấn tùy chỉnh (#RRGGBB)"
-                                                                   message:@"Để trống để dùng màu mặc định của Preset hoặc Zalo."
+                                                                   message:@"Để trống để dùng màu mặc định của chủ đề hoặc Zalo."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"Ví dụ: #0068FF";
@@ -971,8 +1000,8 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 }
 
 - (void)presentResetAllConfirmation {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Đặt lại toàn bộ ZLMod?"
-                                                                   message:@"Tắt mọi công tắc tính năng, khôi phục giao diện gốc của Zalo và xóa chính sách hội thoại tùy chỉnh."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Đặt lại mặc định Zalo Mod?"
+                                                                   message:@"Tắt mọi công tắc tính năng, khôi phục giao diện gốc của Zalo và xóa tùy chỉnh riêng từng hội thoại."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Đặt lại tất cả"
@@ -984,7 +1013,7 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
         [[ZLModConversationPolicyStore shared] resetAllPolicies];
         [self buildModel];
         [self.tableView reloadData];
-        ZLModShowToast(@"Đã đặt lại toàn bộ cài đặt ZLMod");
+        ZLModShowToast(@"Đã đặt lại toàn bộ cài đặt Zalo Mod");
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -993,6 +1022,9 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     NSString *key = objc_getAssociatedObject(sw, "zlmod.pref.key");
     if (!key) return;
     [[ZLModPreferences shared] setBool:sw.on forKey:key];
+    if ([key isEqualToString:kZLModBlockTracking]) {
+        [[ZLModPreferences shared] setBool:sw.on forKey:kZLModBlockFirebase];
+    }
 }
 
 @end
