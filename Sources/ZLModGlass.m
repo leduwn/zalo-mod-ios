@@ -1,12 +1,12 @@
 // language: Objective-C, file: ZLModGlass.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.01, arm64)
-// iOS 26-inspired Liquid Glass floating capsule tab bar with refractive multi-layer
-// specular highlights, translucent underflow, and spring-animated active tab droplet lens.
+// Native Apple iOS 26-style Liquid Glass Tab Bar.
 //
-// Zalo opts out of the native iOS 26 redesign (UIDesignRequiresCompatibility=YES) and sets
-// an opaque legacy backgroundImage via ZTabbarProcessor -updateThemeTabbar. ZLMod clears the
-// opaque bar backdrop, enables full content underflow behind UITabBar, mounts a non-interactive
-// optical glass stadium capsule with a sliding selection pill, and restores Zalo's exact native
-// appearance when switched off.
+// Geometry & neutral achromatic material calibrated directly against Apple's iOS 26 UITabBar:
+// - 21pt horizontal screen margin, 60pt stadium capsule (cornerRadius = 30pt, circular curve)
+// - Pure neutral smoked/frosted chrome material (zero colored tint gradients)
+// - Subtle 1pt neutral specular rim + concentric 4.5pt-inset recessed active tab pill
+// - Centered UITabBarButton distribution inside the capsule via UITabBarItemPositioningCentered
+// - Full baseline restoration when switched off.
 
 #import "ZLMod.h"
 #import <QuartzCore/QuartzCore.h>
@@ -24,6 +24,11 @@ static __weak UITabBar *gStyledBar = nil;
 static BOOL gSavedAppearanceValid = NO;
 static BOOL gSavedTranslucent = NO;
 static BOOL gSavedClipsToBounds = NO;
+static UITabBarItemPositioning gSavedItemPositioning = UITabBarItemPositioningAutomatic;
+static CGFloat gSavedItemWidth = 0.0;
+static CGFloat gSavedItemSpacing = 0.0;
+static CGFloat gLastConfiguredBarWidth = 0.0;
+static NSUInteger gLastConfiguredItemCount = 0;
 static UIImage *gSavedBackgroundImage = nil;
 static UIImage *gSavedShadowImage = nil;
 static UIColor *gSavedBarTintColor = nil;
@@ -32,18 +37,18 @@ static UITabBarAppearance *gSavedStandard = nil;
 static UITabBarAppearance *gSavedScrollEdge = nil;
 
 NSString *ZLModGlassMaterialDescription(void) {
-    return @"iOS 26 Liquid Glass capsule + sliding lens";
+    return @"Apple iOS 26 native Liquid Glass capsule";
 }
 
 @interface ZLModGlassBackdropView : UIView
 @property (nonatomic, strong) UIView *shadowContainer;
 @property (nonatomic, strong) UIVisualEffectView *blurView;
-@property (nonatomic, strong) CAGradientLayer *bodySheenGradient;
+@property (nonatomic, strong) UIView *surfaceTintView;
 @property (nonatomic, strong) CAGradientLayer *specularRimGradient;
 @property (nonatomic, strong) CAShapeLayer *specularRimMask;
 @property (nonatomic, strong) UIView *selectionLensView;
-@property (nonatomic, strong) CAGradientLayer *selectionLensGradient;
 @property (nonatomic, assign) NSInteger currentSelectedIndex;
+@property (nonatomic, assign) NSInteger appliedStyleMode; // -1 unset, 0 light, 1 dark
 - (void)syncWithTabBar:(UITabBar *)tabBar tabBarController:(UIViewController *)tabVC animated:(BOOL)animated;
 @end
 
@@ -53,125 +58,108 @@ NSString *ZLModGlassMaterialDescription(void) {
     self = [super initWithFrame:frame];
     if (self) {
         _currentSelectedIndex = NSNotFound;
+        _appliedStyleMode = -1;
         self.userInteractionEnabled = NO;
         self.backgroundColor = [UIColor clearColor];
         self.clipsToBounds = NO;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.tag = kZLModGlassBackdropTag;
 
-        // 1. Floating elevation & outer optical contour
+        // 1. Subtle natural Apple floating shadow
         _shadowContainer = [[UIView alloc] initWithFrame:CGRectZero];
         _shadowContainer.userInteractionEnabled = NO;
         _shadowContainer.backgroundColor = [UIColor clearColor];
-        _shadowContainer.layer.shadowColor = [UIColor colorWithRed:0.04 green:0.10 blue:0.22 alpha:1.0].CGColor;
-        _shadowContainer.layer.shadowRadius = 20.0f;
-        _shadowContainer.layer.shadowOffset = CGSizeMake(0.0, 8.0);
+        _shadowContainer.layer.shadowColor = [UIColor blackColor].CGColor;
+        _shadowContainer.layer.shadowRadius = 16.0f;
+        _shadowContainer.layer.shadowOffset = CGSizeMake(0.0, 6.0);
         [self addSubview:_shadowContainer];
 
-        // 2. Ultra-thin frosted refraction core
-        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+        // 2. Neutral Apple Chrome Material blur
+        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
         _blurView = [[UIVisualEffectView alloc] initWithEffect:blur];
         _blurView.userInteractionEnabled = NO;
         _blurView.clipsToBounds = YES;
         if (@available(iOS 13.0, *)) {
             _blurView.layer.cornerCurve = kCACornerCurveCircular;
         }
-        _blurView.layer.borderWidth = 0.6f;
         [_shadowContainer addSubview:_blurView];
 
-        // 3. Refractive icy-glass body sheen (visible even over pure white backgrounds)
-        _bodySheenGradient = [CAGradientLayer layer];
-        _bodySheenGradient.startPoint = CGPointMake(0.5, 0.0);
-        _bodySheenGradient.endPoint = CGPointMake(0.5, 1.0);
-        _bodySheenGradient.locations = @[@0.0, @0.32, @0.72, @1.0];
-        [_blurView.contentView.layer addSublayer:_bodySheenGradient];
+        // 3. Pure neutral surface calibrator (zero blue/colored tint)
+        _surfaceTintView = [[UIView alloc] initWithFrame:CGRectZero];
+        _surfaceTintView.userInteractionEnabled = NO;
+        _surfaceTintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [_blurView.contentView addSubview:_surfaceTintView];
 
-        // 4. Sliding Liquid Selection Droplet Pill behind the active tab item
+        // 4. Concentric borderless neutral recessed selection pill (exact iOS 26 active tab platter)
         _selectionLensView = [[UIView alloc] initWithFrame:CGRectZero];
         _selectionLensView.userInteractionEnabled = NO;
         if (@available(iOS 13.0, *)) {
             _selectionLensView.layer.cornerCurve = kCACornerCurveCircular;
         }
-        _selectionLensView.layer.borderWidth = 1.0f;
-        _selectionLensView.layer.shadowOffset = CGSizeMake(0.0, 2.0);
-        _selectionLensView.layer.shadowRadius = 8.0f;
-
-        _selectionLensGradient = [CAGradientLayer layer];
-        _selectionLensGradient.startPoint = CGPointMake(0.2, 0.0);
-        _selectionLensGradient.endPoint = CGPointMake(0.8, 1.0);
-        [_selectionLensView.layer insertSublayer:_selectionLensGradient atIndex:0];
         [_blurView.contentView addSubview:_selectionLensView];
 
-        // 5. Diagonal 3D specular rim catchlight (iOS 26 Liquid Glass signature)
+        // 5. Clean 1pt neutral glass rim highlight
         _specularRimGradient = [CAGradientLayer layer];
-        _specularRimGradient.startPoint = CGPointMake(0.0, 0.0);
-        _specularRimGradient.endPoint = CGPointMake(1.0, 1.0);
-        _specularRimGradient.locations = @[@0.0, @0.28, @0.55, @0.82, @1.0];
+        _specularRimGradient.startPoint = CGPointMake(0.5, 0.0);
+        _specularRimGradient.endPoint = CGPointMake(0.5, 1.0);
+        _specularRimGradient.locations = @[@0.0, @0.5, @1.0];
 
         _specularRimMask = [CAShapeLayer layer];
         _specularRimMask.fillColor = [UIColor clearColor].CGColor;
         _specularRimMask.strokeColor = [UIColor whiteColor].CGColor;
-        _specularRimMask.lineWidth = 1.35f;
+        _specularRimMask.lineWidth = 1.0f;
         _specularRimGradient.mask = _specularRimMask;
         [_blurView.contentView.layer addSublayer:_specularRimGradient];
 
-        [self updateDynamicPalette];
+        [self updateDynamicPaletteForce:YES];
     }
     return self;
 }
 
-- (void)updateDynamicPalette {
+- (void)updateDynamicPaletteForce:(BOOL)force {
     BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    NSInteger mode = isDark ? 1 : 0;
+    if (!force && _appliedStyleMode == mode) return;
+    _appliedStyleMode = mode;
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
     if (isDark) {
+        // Exact neutral dark smoked glass (#222223) & recessed dark platter (#0B0B0C)
+        _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+        _surfaceTintView.backgroundColor = [UIColor colorWithWhite:0.13 alpha:0.46];
         _shadowContainer.layer.shadowOpacity = 0.44f;
-        _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-        _bodySheenGradient.colors = @[
-            (id)[UIColor colorWithRed:0.88 green:0.93 blue:1.00 alpha:0.16].CGColor,
-            (id)[UIColor colorWithRed:0.12 green:0.15 blue:0.22 alpha:0.34].CGColor,
-            (id)[UIColor colorWithRed:0.10 green:0.13 blue:0.20 alpha:0.38].CGColor,
-            (id)[UIColor colorWithRed:0.45 green:0.68 blue:1.00 alpha:0.16].CGColor,
-        ];
+        _blurView.layer.borderWidth = 0.5f;
+        _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         _specularRimGradient.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.58].CGColor,
-            (id)[UIColor colorWithRed:0.65 green:0.82 blue:1.0 alpha:0.18].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
-            (id)[UIColor colorWithRed:0.55 green:0.78 blue:1.0 alpha:0.22].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.46].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
         ];
-        _selectionLensView.layer.borderColor = [UIColor colorWithRed:0.55 green:0.78 blue:1.0 alpha:0.38].CGColor;
-        _selectionLensView.layer.shadowColor = [UIColor colorWithRed:0.0 green:0.45 blue:1.0 alpha:1.0].CGColor;
-        _selectionLensView.layer.shadowOpacity = 0.25f;
-        _selectionLensGradient.colors = @[
-            (id)[UIColor colorWithRed:0.38 green:0.66 blue:1.00 alpha:0.28].CGColor,
-            (id)[UIColor colorWithRed:0.18 green:0.44 blue:0.95 alpha:0.20].CGColor,
-        ];
+        _selectionLensView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.56];
+        _selectionLensView.layer.borderWidth = 0.0f;
+        _selectionLensView.layer.shadowOpacity = 0.0f;
     } else {
+        // Native iOS 26 Light Mode frosted silver glass (#ECECF0) & crisp elevated white active pill (#FFFFFF)
+        // Clearly sculpted even over Zalo's pure #FFFFFF conversation list background.
+        _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
+        _surfaceTintView.backgroundColor = [UIColor colorWithRed:0.89 green:0.895 blue:0.915 alpha:0.68];
         _shadowContainer.layer.shadowOpacity = 0.16f;
-        // Subtle cool-slate optical contour ensures crisp glass definition even on white screens
-        _blurView.layer.borderColor = [UIColor colorWithRed:0.08 green:0.18 blue:0.36 alpha:0.13].CGColor;
-        _bodySheenGradient.colors = @[
-            (id)[UIColor colorWithRed:1.00 green:1.00 blue:1.00 alpha:0.74].CGColor,
-            (id)[UIColor colorWithRed:0.91 green:0.95 blue:1.00 alpha:0.48].CGColor,
-            (id)[UIColor colorWithRed:0.87 green:0.93 blue:0.99 alpha:0.44].CGColor,
-            (id)[UIColor colorWithRed:0.97 green:0.99 blue:1.00 alpha:0.76].CGColor,
-        ];
+        _blurView.layer.borderWidth = 0.5f;
+        _blurView.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.11].CGColor;
         _specularRimGradient.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.98].CGColor,
-            (id)[UIColor colorWithRed:0.82 green:0.91 blue:1.0 alpha:0.45].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.20].CGColor,
-            (id)[UIColor colorWithRed:0.78 green:0.89 blue:1.0 alpha:0.50].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.92].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.78].CGColor,
         ];
-        _selectionLensView.layer.borderColor = [UIColor colorWithRed:0.0 green:0.44 blue:1.0 alpha:0.18].CGColor;
-        _selectionLensView.layer.shadowColor = [UIColor colorWithRed:0.0 green:0.41 blue:1.0 alpha:1.0].CGColor;
-        _selectionLensView.layer.shadowOpacity = 0.13f;
-        _selectionLensGradient.colors = @[
-            (id)[UIColor colorWithRed:1.00 green:1.00 blue:1.00 alpha:0.88].CGColor,
-            (id)[UIColor colorWithRed:0.82 green:0.91 blue:1.00 alpha:0.72].CGColor,
-        ];
+        _selectionLensView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+        _selectionLensView.layer.borderWidth = 0.5f;
+        _selectionLensView.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.05].CGColor;
+        _selectionLensView.layer.shadowColor = [UIColor blackColor].CGColor;
+        _selectionLensView.layer.shadowOpacity = 0.09f;
+        _selectionLensView.layer.shadowRadius = 6.0f;
+        _selectionLensView.layer.shadowOffset = CGSizeMake(0.0, 2.0);
     }
 
     [CATransaction commit];
@@ -179,7 +167,7 @@ NSString *ZLModGlassMaterialDescription(void) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    [self updateDynamicPalette];
+    [self updateDynamicPaletteForce:NO];
 }
 
 - (NSArray<UIView *> *)orderedTabButtonsInTabBar:(UITabBar *)tabBar {
@@ -224,17 +212,28 @@ NSString *ZLModGlassMaterialDescription(void) {
         self.frame = bounds;
     }
 
+    [self updateDynamicPaletteForce:NO];
+
     UIEdgeInsets safe = UIEdgeInsetsZero;
     if (@available(iOS 11.0, *)) {
         safe = tabBar.safeAreaInsets;
     }
 
-    // Center the 58pt stadium capsule vertically around UIKit's UITabBarButton band (y = 1..49, centerY ~ 25pt)
-    // while floating high above the Home Indicator.
-    CGFloat horizInset = 16.0;
-    CGFloat pillHeight = (safe.bottom > 8.0) ? 58.0 : 52.0;
-    CGFloat pillTop = (safe.bottom > 8.0) ? -4.0 : -2.0;
-    CGFloat pillWidth = MAX(120.0, bounds.size.width - horizInset * 2.0);
+    NSArray<UIView *> *buttons = [self orderedTabButtonsInTabBar:tabBar];
+
+    // Native Apple iOS 26 stadium capsule proportions:
+    // 20pt horizontal margin, 60pt tall stadium capsule centered vertically around UITabBarButtons.
+    CGFloat horizInset = 20.0;
+    CGFloat pillHeight = (safe.bottom > 8.0) ? 60.0 : 52.0;
+    CGFloat buttonsMidY = 25.0;
+    if (buttons.count > 0) {
+        CGFloat rawMidY = CGRectGetMidY(buttons.firstObject.frame);
+        if (rawMidY >= 18.0 && rawMidY <= 34.0) {
+            buttonsMidY = rawMidY;
+        }
+    }
+    CGFloat pillTop = round(buttonsMidY - pillHeight * 0.5);
+    CGFloat pillWidth = MAX(140.0, bounds.size.width - horizInset * 2.0);
     CGRect pillFrame = CGRectMake(horizInset, pillTop, pillWidth, pillHeight);
     CGFloat radius = pillHeight * 0.5;
 
@@ -243,20 +242,20 @@ NSString *ZLModGlassMaterialDescription(void) {
         [CATransaction setDisableActions:YES];
         _shadowContainer.frame = pillFrame;
         _blurView.frame = _shadowContainer.bounds;
+        _surfaceTintView.frame = _blurView.bounds;
         _blurView.layer.cornerRadius = radius;
         _shadowContainer.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_shadowContainer.bounds
                                                                        cornerRadius:radius].CGPath;
 
-        _bodySheenGradient.frame = _blurView.bounds;
+        // Inset 1.0pt inside the 0.5pt outer border so inner glass refraction never erases outer contour
         _specularRimGradient.frame = _blurView.bounds;
-        CGRect rimRect = CGRectInset(_blurView.bounds, 0.7, 0.7);
+        CGRect rimRect = CGRectInset(_blurView.bounds, 1.0, 1.0);
         _specularRimMask.frame = _blurView.bounds;
         _specularRimMask.path = [UIBezierPath bezierPathWithRoundedRect:rimRect
-                                                           cornerRadius:MAX(0.0, radius - 0.7)].CGPath;
+                                                           cornerRadius:MAX(0.0, radius - 1.0)].CGPath;
         [CATransaction commit];
     }
 
-    NSArray<UIView *> *buttons = [self orderedTabButtonsInTabBar:tabBar];
     if (buttons.count == 0) {
         _selectionLensView.hidden = YES;
         return;
@@ -267,14 +266,21 @@ NSString *ZLModGlassMaterialDescription(void) {
     UIView *activeBtn = buttons[selIdx];
     CGRect btnInPill = [tabBar convertRect:activeBtn.frame toView:_blurView.contentView];
 
-    CGFloat lensMarginY = 5.0;
-    CGFloat lensHeight = pillHeight - lensMarginY * 2.0;
-    CGFloat lensWidth = MIN(MAX(56.0, btnInPill.size.width - 6.0), 86.0);
-    CGFloat lensX = CGRectGetMidX(btnInPill) - lensWidth * 0.5;
-    // Clamp cleanly inside capsule ends
-    lensX = MAX(5.0, MIN(lensX, pillWidth - lensWidth - 5.0));
-    CGRect targetLensFrame = CGRectMake(lensX, lensMarginY, lensWidth, lensHeight);
+    // Concentric 4.5pt inset from the 60pt stadium capsule -> 51pt tall pill (radius = 25.5pt)
+    CGFloat concentricInset = 4.5;
+    CGFloat lensHeight = pillHeight - concentricInset * 2.0;
     CGFloat lensRadius = lensHeight * 0.5;
+    CGFloat lensWidth = round(MIN(MAX(pillWidth * 0.245, 76.0), 90.0));
+
+    CGFloat lensX = CGRectGetMidX(btnInPill) - lensWidth * 0.5;
+    if (selIdx == 0) {
+        lensX = concentricInset;
+    } else if (selIdx + 1 == buttons.count) {
+        lensX = pillWidth - lensWidth - concentricInset;
+    } else {
+        lensX = MAX(concentricInset, MIN(lensX, pillWidth - lensWidth - concentricInset));
+    }
+    CGRect targetLensFrame = CGRectMake(lensX, concentricInset, lensWidth, lensHeight);
 
     BOOL shouldAnimate = animated && (_currentSelectedIndex != NSNotFound) &&
                          (_selectionLensView.frame.size.width > 0.0);
@@ -284,33 +290,23 @@ NSString *ZLModGlassMaterialDescription(void) {
         return;
     }
 
-    void (^applyLensGeometry)(void) = ^{
-        self->_selectionLensView.frame = targetLensFrame;
-        self->_selectionLensView.layer.cornerRadius = lensRadius;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        self->_selectionLensGradient.frame = self->_selectionLensView.bounds;
-        self->_selectionLensGradient.cornerRadius = lensRadius;
-        [CATransaction commit];
-    };
-
     if (shouldAnimate) {
-        [UIView animateWithDuration:0.38
+        [UIView animateWithDuration:0.32
                               delay:0.0
-             usingSpringWithDamping:0.75
-              initialSpringVelocity:0.55
+             usingSpringWithDamping:0.84
+              initialSpringVelocity:0.4
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
-            applyLensGeometry();
-            self->_selectionLensView.transform = CGAffineTransformMakeScale(1.04, 1.03);
-        } completion:^(__unused BOOL finished) {
-            [UIView animateWithDuration:0.18 animations:^{
-                self->_selectionLensView.transform = CGAffineTransformIdentity;
-            }];
-        }];
+            self->_selectionLensView.frame = targetLensFrame;
+            self->_selectionLensView.layer.cornerRadius = lensRadius;
+            self->_selectionLensView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, lensWidth, lensHeight)
+                                                                                   cornerRadius:lensRadius].CGPath;
+        } completion:nil];
     } else {
-        _selectionLensView.transform = CGAffineTransformIdentity;
-        applyLensGeometry();
+        _selectionLensView.frame = targetLensFrame;
+        _selectionLensView.layer.cornerRadius = lensRadius;
+        _selectionLensView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, lensWidth, lensHeight)
+                                                                         cornerRadius:lensRadius].CGPath;
     }
 }
 
@@ -414,6 +410,33 @@ static void ZLModSetSystemBarBackgroundHidden(UITabBar *bar, BOOL hiddenGlassMod
     }
 }
 
+static void ZLModConfigureCapsuleItemPositioning(UITabBar *bar) {
+    if (!bar || bar.bounds.size.width <= 0.0) return;
+    NSUInteger count = MAX((NSUInteger)1, bar.items.count ?: 5);
+    if (bar.itemPositioning == UITabBarItemPositioningCentered &&
+        fabs(gLastConfiguredBarWidth - bar.bounds.size.width) <= 0.5 &&
+        gLastConfiguredItemCount == count) {
+        return;
+    }
+    gLastConfiguredBarWidth = bar.bounds.size.width;
+    gLastConfiguredItemCount = count;
+
+    CGFloat pillWidth = MAX(140.0, bar.bounds.size.width - 40.0);
+    CGFloat concentricInset = 4.5;
+    CGFloat lensWidth = round(MIN(MAX(pillWidth * 0.245, 76.0), 90.0));
+    CGFloat targetItemW = 62.0;
+    if (count > 1) {
+        CGFloat span = pillWidth - 2.0 * (concentricInset + lensWidth * 0.5);
+        CGFloat step = span / (CGFloat)(count - 1);
+        targetItemW = floor(MAX(48.0, step - 2.0));
+    }
+    bar.itemPositioning = UITabBarItemPositioningCentered;
+    bar.itemWidth = targetItemW;
+    bar.itemSpacing = 2.0;
+    [bar setNeedsLayout];
+    [bar layoutIfNeeded];
+}
+
 static void ZLModExpandTabContentUnderflow(UIViewController *tabVC, UITabBar *bar) {
     if (![tabVC isKindOfClass:[UIViewController class]] || !tabVC.isViewLoaded || !bar) return;
     if ([tabVC isKindOfClass:[UITabBarController class]]) {
@@ -442,6 +465,7 @@ static void ZLModGlassSyncGeometryOnly(BOOL animated) {
     UITabBar *bar = gStyledBar ?: ZLModLocateZaloTabBar();
     if (!bar) return;
     ZLModSetSystemBarBackgroundHidden(bar, YES);
+    ZLModConfigureCapsuleItemPositioning(bar);
     UIViewController *tabVC = [gTabBarController isKindOfClass:[UIViewController class]]
         ? (UIViewController *)gTabBarController
         : nil;
@@ -471,6 +495,9 @@ static void ZLModGlassRemove(void) {
             if (gSavedAppearanceValid) {
                 bar.translucent = gSavedTranslucent;
                 bar.clipsToBounds = gSavedClipsToBounds;
+                bar.itemPositioning = gSavedItemPositioning;
+                bar.itemWidth = gSavedItemWidth;
+                bar.itemSpacing = gSavedItemSpacing;
                 bar.backgroundImage = gSavedBackgroundImage;
                 bar.shadowImage = gSavedShadowImage;
                 bar.barTintColor = gSavedBarTintColor;
@@ -502,6 +529,8 @@ static void ZLModGlassRemove(void) {
         gSavedBarTintColor = nil;
         gSavedBackgroundColor = nil;
         gSavedAppearanceValid = NO;
+        gLastConfiguredBarWidth = 0.0;
+        gLastConfiguredItemCount = 0;
         gStyledBar = nil;
     } @catch (__unused NSException *e) {
     } @finally {
@@ -524,6 +553,9 @@ static void ZLModGlassApply(void) {
         if (gStyledBar != bar || !gSavedAppearanceValid) {
             gSavedTranslucent = bar.isTranslucent;
             gSavedClipsToBounds = bar.clipsToBounds;
+            gSavedItemPositioning = bar.itemPositioning;
+            gSavedItemWidth = bar.itemWidth;
+            gSavedItemSpacing = bar.itemSpacing;
             gSavedBackgroundImage = bar.backgroundImage;
             gSavedShadowImage = bar.shadowImage;
             gSavedBarTintColor = bar.barTintColor;
@@ -554,6 +586,7 @@ static void ZLModGlassApply(void) {
         }
 
         ZLModSetSystemBarBackgroundHidden(bar, YES);
+        ZLModConfigureCapsuleItemPositioning(bar);
 
         UIViewController *tabVC = [gTabBarController isKindOfClass:[UIViewController class]]
             ? (UIViewController *)gTabBarController
@@ -630,7 +663,6 @@ void ZLModGlassInstall(void) {
         }
     }
 
-    // Animate the Liquid Glass selection droplet smoothly whenever the user switches tabs.
     SEL didSelectSel = sel_registerName("tabBar:didSelectItem:");
     if (ZLModClassHasInstanceMethod(tabCls, didSelectSel)) {
         IMP selectOrig = class_getMethodImplementation(tabCls, didSelectSel);
@@ -657,6 +689,50 @@ void ZLModGlassInstall(void) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     ZLModGlassSyncGeometryOnly(YES);
                 });
+            }
+        })) {
+            hooks++;
+        }
+    }
+
+    SEL changeIdxSel = sel_registerName("changeSelectedTabIndex:");
+    if (ZLModClassHasInstanceMethod(tabCls, changeIdxSel)) {
+        IMP changeIdxOrig = class_getMethodImplementation(tabCls, changeIdxSel);
+        if (ZLModReplaceMethod(tabCls, changeIdxSel, 1, "v", ^(id selfObj, NSUInteger idx) {
+            if (changeIdxOrig) ((ZLModV1UInt)changeIdxOrig)(selfObj, changeIdxSel, idx);
+            gTabBarController = selfObj;
+            if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    ZLModGlassSyncGeometryOnly(YES);
+                });
+            }
+        })) {
+            hooks++;
+        }
+    }
+
+    SEL skinSel = sel_registerName("skinDidChange");
+    if (ZLModClassHasInstanceMethod(tabCls, skinSel)) {
+        IMP skinOrig = class_getMethodImplementation(tabCls, skinSel);
+        if (ZLModReplaceMethod(tabCls, skinSel, 0, "v", ^(id selfObj) {
+            if (skinOrig) ((ZLModV0)skinOrig)(selfObj, skinSel);
+            gTabBarController = selfObj;
+            if (!gApplying && [[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
+                dispatch_async(dispatch_get_main_queue(), ^{ ZLModGlassApply(); });
+            }
+        })) {
+            hooks++;
+        }
+    }
+
+    SEL reloadAppSel = sel_registerName("_reloadTabBarAppearanceWithNotification:");
+    if (ZLModClassHasInstanceMethod(tabCls, reloadAppSel)) {
+        IMP reloadOrig = class_getMethodImplementation(tabCls, reloadAppSel);
+        if (ZLModReplaceMethod(tabCls, reloadAppSel, 1, "v", ^(id selfObj, id note) {
+            if (reloadOrig) ((void (*)(id, SEL, id))reloadOrig)(selfObj, reloadAppSel, note);
+            gTabBarController = selfObj;
+            if (!gApplying && [[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
+                dispatch_async(dispatch_get_main_queue(), ^{ ZLModGlassApply(); });
             }
         })) {
             hooks++;

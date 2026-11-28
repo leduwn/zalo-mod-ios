@@ -10,7 +10,7 @@
 #import <objc/message.h>
 
 #define ZLMOD_VERSION @"4.0"
-#define ZLMOD_BUILD   @"Build 11"
+#define ZLMOD_BUILD   @"Build 12"
 
 /** Appends a redacted, formatted line to the ring buffer and <Documents>/ZLMod.log (plus App Group fallback). */
 void ZLModFileLog(NSString *format, ...);
@@ -196,6 +196,7 @@ typedef NS_ENUM(NSInteger, ZLModTypingPolicy) {
                         threadId:(NSString *)threadId
                        timestamp:(NSTimeInterval)timestamp;
 - (NSString *)recalledTextForGlobalId:(int64_t)globalId clientId:(int64_t)clientId;
+- (BOOL)hasRecalledImageForGlobalId:(int64_t)globalId clientId:(int64_t)clientId;
 - (UIImage *)recalledImageForGlobalId:(int64_t)globalId clientId:(int64_t)clientId;
 - (NSString *)formattedNoticeForGlobalId:(int64_t)globalId clientId:(int64_t)clientId;
 - (NSArray<NSDictionary<NSString *, id> *> *)entriesForCurrentAccount;

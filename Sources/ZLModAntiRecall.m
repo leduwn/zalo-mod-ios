@@ -1,8 +1,9 @@
 // language: Objective-C, file: ZLModAntiRecall.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.01, arm64)
 // Local-only Anti-Recall Ghost Preview with Keychain-backed AES-256-CBC + HMAC-SHA256
-// storage, dedicated encrypted HD photo vault, proactive media rescue before deletion,
+// storage, lock-free asynchronous HD photo vault, proactive media rescue before deletion,
 // inline photo rendering inside chat bubbles, and zoom/save/share viewer.
-// Never mutates Zalo's SQLite database or ChatEntity.message property.
+// Never mutates Zalo's SQLite database, never touches ZLImageCache semaphores, and never
+// blocks the main thread on ImageIO decoding or encryption.
 
 #import "ZLMod.h"
 #import <Photos/Photos.h>
@@ -49,6 +50,30 @@ static BOOL ZLModTextLooksLikeRecallPlaceholder(NSString *text) {
            [text hasPrefix:ZLModAntiRecallNoticePrefix];
 }
 
+// Fast O(1) header magic check (JPEG, PNG, GIF, WebP, HEIC/HEIF/AVIF) — zero ImageIO decoding!
+static BOOL ZLModLooksLikeEncodedImageData(NSData *data) {
+    if (![data isKindOfClass:[NSData class]] ||
+        data.length < 32 ||
+        data.length > kZLModMaxEncryptedPhotoBytes) {
+        return NO;
+    }
+    const uint8_t *b = (const uint8_t *)data.bytes;
+    // JPEG: FF D8 FF
+    if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return YES;
+    // PNG: 89 50 4E 47
+    if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return YES;
+    // GIF: GIF8
+    if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8') return YES;
+    // WebP: RIFF....WEBP
+    if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
+        b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') {
+        return YES;
+    }
+    // ISO BMFF (HEIC / HEIF / AVIF): ....ftyp
+    if (b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') return YES;
+    return NO;
+}
+
 static NSString *ZLModRawChatMessage(id chatEntity) {
     if (!chatEntity) return nil;
     SEL msgSel = sel_registerName("message");
@@ -89,7 +114,6 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
                     });
                 }];
             } else {
-                // If Info.plist only declared NSPhotoLibraryUsageDescription, request standard read/write auth.
                 [PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus rwStatus) {
                     if (rwStatus == PHAuthorizationStatusAuthorized || rwStatus == PHAuthorizationStatusLimited) {
                         [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
@@ -116,15 +140,17 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     }
 }
 
-#pragma mark - Encrypted Store & HD Media Vault
+#pragma mark - Encrypted Store & Lock-Free Async HD Media Vault
 
 @interface ZLModAntiRecallStore () {
     os_unfair_lock _lock;
+    dispatch_queue_t _ioQueue;
 }
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *records;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, ZLModLiveMessageSnapshot *> *liveByKey;
 @property (nonatomic, strong) NSMutableArray<NSString *> *liveOrder;
 @property (nonatomic, strong) NSMutableSet<NSString *> *inFlightPhotoKeys;
+@property (nonatomic, strong) NSCache<NSString *, UIImage *> *decodedImageCache;
 @property (nonatomic, copy) NSString *storagePath;
 @property (nonatomic, copy) NSString *mediaDirPath;
 @property (nonatomic, strong) NSURLSession *mediaSession;
@@ -145,10 +171,14 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     self = [super init];
     if (self) {
         _lock = OS_UNFAIR_LOCK_INIT;
+        _ioQueue = dispatch_queue_create("vn.zlmod.antirecall.vault",
+                                         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         _records = [NSMutableDictionary dictionary];
         _liveByKey = [NSMutableDictionary dictionary];
         _liveOrder = [NSMutableArray array];
         _inFlightPhotoKeys = [NSMutableSet set];
+        _decodedImageCache = [[NSCache alloc] init];
+        _decodedImageCache.countLimit = 24;
 
         NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
@@ -179,6 +209,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(__unused NSNotification *note) {
+            [self.decodedImageCache removeAllObjects];
             [self purgeLiveSnapshots];
         }];
 
@@ -186,6 +217,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(__unused NSNotification *note) {
+            [self.decodedImageCache removeAllObjects];
             [self purgeLiveSnapshots];
         }];
 
@@ -193,6 +225,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(__unused NSNotification *note) {
+            [self.decodedImageCache removeAllObjects];
             [self purgeLiveSnapshots];
             ZLModClearUnhiddenMessages();
         }];
@@ -203,6 +236,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
                     usingBlock:^(NSNotification *note) {
             if ([note.object isEqualToString:kZLModAntiRecall] || [note.object isEqualToString:@"*"]) {
                 if (![[ZLModPreferences shared] boolForKey:kZLModAntiRecall]) {
+                    [self.decodedImageCache removeAllObjects];
                     [self purgeLiveSnapshots];
                     ZLModClearUnhiddenMessages();
                 }
@@ -255,7 +289,9 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
 - (void)removeMediaFileNamed:(NSString *)fileName {
     if (![fileName isKindOfClass:[NSString class]] || fileName.length == 0) return;
     NSString *fullPath = [self.mediaDirPath stringByAppendingPathComponent:fileName.lastPathComponent];
-    [[NSFileManager defaultManager] removeItemAtPath:fullPath error:nil];
+    dispatch_async(_ioQueue, ^{
+        [[NSFileManager defaultManager] removeItemAtPath:fullPath error:nil];
+    });
 }
 
 - (void)loadFromDiskLocked {
@@ -284,10 +320,10 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     }
 }
 
-- (BOOL)persistLocked {
+- (BOOL)persistSnapshotDictionary:(NSDictionary *)snapshotDict {
     NSDictionary *root = @{
         @"version": @2,
-        @"records": [self.records copy]
+        @"records": snapshotDict ?: @{}
     };
     NSError *error = nil;
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:root
@@ -296,6 +332,24 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
                                                                error:&error];
     if (!data || error) return NO;
     return [data writeToFile:self.storagePath options:NSDataWritingAtomic error:&error];
+}
+
+- (BOOL)persistLocked {
+    return [self persistSnapshotDictionary:[self.records copy]];
+}
+
+- (void)persistAsyncFromSnapshot:(NSDictionary *)recordsCopy {
+    NSString *path = self.storagePath;
+    dispatch_async(_ioQueue, ^{
+        NSDictionary *root = @{@"version": @2, @"records": recordsCopy ?: @{}};
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:root
+                                                                  format:NSPropertyListBinaryFormat_v1_0
+                                                                 options:0
+                                                                   error:nil];
+        if (data) {
+            [data writeToFile:path options:NSDataWritingAtomic error:nil];
+        }
+    });
 }
 
 - (void)pruneExpiredLockedAndPersist:(BOOL)shouldPersist {
@@ -331,7 +385,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     }
 
     if (mutated && shouldPersist) {
-        [self persistLocked];
+        [self persistAsyncFromSnapshot:[self.records copy]];
     }
 }
 
@@ -451,7 +505,6 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     NSDictionary *prev = self.records[key];
     os_unfair_lock_unlock(&_lock);
 
-    // Keep identical quantized timestamp & threadId when upgrading an existing record with downloaded HD photo.
     NSTimeInterval effectiveTs = prev[@"msgTimestamp"]
         ? [prev[@"msgTimestamp"] doubleValue]
         : ((timestamp > 0) ? timestamp : [[NSDate date] timeIntervalSince1970]);
@@ -461,10 +514,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
         : (threadId ?: @"");
     NSString *safeSender = (senderName.length > 0) ? senderName : @"Người gửi";
 
-    NSString *existingPlainMsg = nil;
-    if (prev) {
-        existingPlainMsg = [self decryptMessageFromRecord:prev expectedScope:scope];
-    }
+    NSString *existingPlainMsg = prev ? [self decryptMessageFromRecord:prev expectedScope:scope] : nil;
     NSString *safeMsg = nil;
     if (message.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(message) &&
         ![message isEqualToString:@"[Hình ảnh]"]) {
@@ -487,19 +537,9 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     if (!cipher) return NO;
 
     NSString *photoFileName = prev[@"photoFile"];
-    if (imageData.length > 0 && imageData.length <= kZLModMaxEncryptedPhotoBytes) {
-        NSData *encPhoto = [[ZLModCryptoBox shared] encryptData:imageData metadata:metadata];
-        NSString *candidateName = [self encryptedMediaFileNameForKey:key];
-        if (encPhoto.length > 0 && candidateName.length > 0) {
-            [[NSFileManager defaultManager] createDirectoryAtPath:self.mediaDirPath
-                                      withIntermediateDirectories:YES
-                                                       attributes:nil
-                                                            error:nil];
-            NSString *fullPath = [self.mediaDirPath stringByAppendingPathComponent:candidateName];
-            if ([encPhoto writeToFile:fullPath options:NSDataWritingAtomic error:nil]) {
-                photoFileName = candidateName;
-            }
-        }
+    BOOL willWriteNewPhoto = (imageData.length > 0 && imageData.length <= kZLModMaxEncryptedPhotoBytes);
+    if (willWriteNewPhoto) {
+        photoFileName = [self encryptedMediaFileNameForKey:key];
     }
 
     NSMutableDictionary *record = [@{
@@ -521,20 +561,34 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
         record[@"hasPhoto"] = @YES;
     }
 
-    BOOL saved = NO;
+    // Update memory table immediately and perform all heavy photo encryption + disk I/O asynchronously on _ioQueue!
+    NSDictionary *recordsSnapshot = nil;
     os_unfair_lock_lock(&_lock);
     self.records[key] = [record copy];
     [self pruneExpiredLockedAndPersist:NO];
-    saved = [self persistLocked];
-    if (!saved) {
-        if (prev) {
-            self.records[key] = prev;
-        } else {
-            [self.records removeObjectForKey:key];
-        }
-    }
+    recordsSnapshot = [self.records copy];
     os_unfair_lock_unlock(&_lock);
-    return saved;
+
+    if (willWriteNewPhoto && photoFileName.length > 0) {
+        [self.decodedImageCache removeObjectForKey:key];
+        NSData *rawCopy = [imageData copy];
+        NSString *mediaDir = self.mediaDirPath;
+        dispatch_async(_ioQueue, ^{
+            NSData *encPhoto = [[ZLModCryptoBox shared] encryptData:rawCopy metadata:metadata];
+            if (encPhoto.length > 0) {
+                [[NSFileManager defaultManager] createDirectoryAtPath:mediaDir
+                                          withIntermediateDirectories:YES
+                                                           attributes:nil
+                                                                error:nil];
+                NSString *fullPath = [mediaDir stringByAppendingPathComponent:photoFileName];
+                [encPhoto writeToFile:fullPath options:NSDataWritingAtomic error:nil];
+            }
+            [self persistSnapshotDictionary:recordsSnapshot];
+        });
+    } else {
+        [self persistAsyncFromSnapshot:recordsSnapshot];
+    }
+    return YES;
 }
 
 - (BOOL)saveSnapshotWithGlobalId:(int64_t)globalId
@@ -612,8 +666,27 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     return [plain substringFromIndex:nl.location + 1];
 }
 
-- (UIImage *)decryptImageFromRecord:(NSDictionary *)rec expectedScope:(NSString *)scope {
+- (BOOL)hasRecalledImageForGlobalId:(int64_t)globalId clientId:(int64_t)clientId {
+    NSString *scope = ZLModCurrentAccountScope();
+    if (scope.length == 0) return NO;
+
+    os_unfair_lock_lock(&_lock);
+    NSDictionary *rec = [self recordLockedForAccountScope:scope globalId:globalId clientId:clientId];
+    BOOL hasInRecord = ([rec[@"hasPhoto"] boolValue] || rec[@"photoFile"] != nil || rec[@"photoCipher"] != nil);
+    os_unfair_lock_unlock(&_lock);
+    if (hasInRecord) return YES;
+
+    ZLModLiveMessageSnapshot *snap = [self liveSnapshotForAccountScope:scope globalId:globalId clientId:clientId];
+    return (snap.imageData.length > 0);
+}
+
+- (UIImage *)decryptImageFromRecord:(NSDictionary *)rec expectedScope:(NSString *)scope cacheKey:(NSString *)cacheKey {
     if (!rec || scope.length == 0) return nil;
+    if (cacheKey.length > 0) {
+        UIImage *cachedImg = [self.decodedImageCache objectForKey:cacheKey];
+        if (cachedImg) return cachedImg;
+    }
+
     NSString *recScope = rec[@"accountScope"];
     if (![recScope isKindOfClass:[NSString class]] || ![recScope isEqualToString:scope]) return nil;
 
@@ -635,7 +708,10 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
             NSData *rawImg = [[ZLModCryptoBox shared] decryptRawData:encBytes metadata:meta];
             if (rawImg.length > 0) {
                 UIImage *img = [UIImage imageWithData:rawImg];
-                if (img) return img;
+                if (img) {
+                    if (cacheKey.length > 0) [self.decodedImageCache setObject:img forKey:cacheKey];
+                    return img;
+                }
             }
         }
     }
@@ -646,7 +722,10 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
             NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
             if (raw.length > 0) {
                 UIImage *img = [UIImage imageWithData:raw];
-                if (img) return img;
+                if (img) {
+                    if (cacheKey.length > 0) [self.decodedImageCache setObject:img forKey:cacheKey];
+                    return img;
+                }
             }
         }
     }
@@ -656,19 +735,27 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
 - (UIImage *)recalledImageForGlobalId:(int64_t)globalId clientId:(int64_t)clientId {
     NSString *scope = ZLModCurrentAccountScope();
     if (scope.length == 0) return nil;
+    NSString *key = [[self class] primaryKeyForAccountScope:scope globalId:globalId clientId:clientId];
+    if (key.length > 0) {
+        UIImage *cachedImg = [self.decodedImageCache objectForKey:key];
+        if (cachedImg) return cachedImg;
+    }
+
+    // Prefer in-memory raw bytes first if available (e.g. while _ioQueue is still writing encrypted file to disk)
+    ZLModLiveMessageSnapshot *snap = [self liveSnapshotForAccountScope:scope globalId:globalId clientId:clientId];
+    if (snap.imageData.length > 0) {
+        UIImage *liveImg = [UIImage imageWithData:snap.imageData];
+        if (liveImg) {
+            if (key.length > 0) [self.decodedImageCache setObject:liveImg forKey:key];
+            return liveImg;
+        }
+    }
 
     os_unfair_lock_lock(&_lock);
     NSDictionary *rec = [self recordLockedForAccountScope:scope globalId:globalId clientId:clientId];
     os_unfair_lock_unlock(&_lock);
 
-    UIImage *img = [self decryptImageFromRecord:rec expectedScope:scope];
-    if (img) return img;
-
-    ZLModLiveMessageSnapshot *snap = [self liveSnapshotForAccountScope:scope globalId:globalId clientId:clientId];
-    if (snap.imageData.length > 0) {
-        return [UIImage imageWithData:snap.imageData];
-    }
-    return nil;
+    return [self decryptImageFromRecord:rec expectedScope:scope cacheKey:key];
 }
 
 - (UIImage *)revealImageForEntryKey:(NSString *)entryKey {
@@ -680,7 +767,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     os_unfair_lock_lock(&_lock);
     NSDictionary *rec = self.records[entryKey];
     os_unfair_lock_unlock(&_lock);
-    return [self decryptImageFromRecord:rec expectedScope:scope];
+    return [self decryptImageFromRecord:rec expectedScope:scope cacheKey:entryKey];
 }
 
 - (NSString *)recalledTextForGlobalId:(int64_t)globalId clientId:(int64_t)clientId {
@@ -703,7 +790,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
 - (void)schedulePhotoFetchForURLs:(NSArray<NSString *> *)urls
                          globalId:(int64_t)globalId
                          clientId:(int64_t)clientId
-                      persistNow:(BOOL)persistNow
+                       persistNow:(BOOL)persistNow
                        chatEntity:(id)chatEntity {
     if (![[ZLModPreferences shared] boolForKey:kZLModAntiRecall] || urls.count == 0) return;
     NSString *scope = ZLModCurrentAccountScope();
@@ -787,8 +874,7 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
     NSURLSessionDataTask *task = [self.mediaSession dataTaskWithURL:url
                                                   completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : 200;
-        if (!err && code >= 200 && code < 300 && data.length > 256 &&
-            data.length <= kZLModMaxEncryptedPhotoBytes && [UIImage imageWithData:data] != nil) {
+        if (!err && code >= 200 && code < 300 && ZLModLooksLikeEncodedImageData(data)) {
             if (completion) completion(data);
         } else {
             [self downloadFirstValidImageFromURLs:urls index:idx + 1 completion:completion];
@@ -872,12 +958,14 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
 }
 
 - (void)clearCurrentAccountHistory {
+    [self.decodedImageCache removeAllObjects];
     [self purgeLiveSnapshots];
     ZLModClearUnhiddenMessages();
     NSString *scope = ZLModCurrentAccountScope();
     if (scope.length == 0) return;
     NSString *prefix = [scope stringByAppendingString:@":"];
 
+    NSDictionary *snapshot = nil;
     os_unfair_lock_lock(&_lock);
     NSMutableArray<NSString *> *toRemove = [NSMutableArray array];
     for (NSString *k in self.records) {
@@ -888,29 +976,39 @@ static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
         [self.records removeObjectForKey:k];
     }
     if (toRemove.count > 0) {
-        [self persistLocked];
+        snapshot = [self.records copy];
     }
     os_unfair_lock_unlock(&_lock);
+
+    if (snapshot) {
+        [self persistAsyncFromSnapshot:snapshot];
+    }
 }
 
 - (void)clearAllHistory {
+    [self.decodedImageCache removeAllObjects];
     [self purgeLiveSnapshots];
     ZLModClearUnhiddenMessages();
     os_unfair_lock_lock(&_lock);
     [self.records removeAllObjects];
-    [[NSFileManager defaultManager] removeItemAtPath:self.storagePath error:nil];
-    [[NSFileManager defaultManager] removeItemAtPath:self.mediaDirPath error:nil];
-    [[NSFileManager defaultManager] createDirectoryAtPath:self.mediaDirPath
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
     os_unfair_lock_unlock(&_lock);
+
+    NSString *sPath = self.storagePath;
+    NSString *mDir = self.mediaDirPath;
+    dispatch_async(_ioQueue, ^{
+        [[NSFileManager defaultManager] removeItemAtPath:sPath error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:mDir error:nil];
+        [[NSFileManager defaultManager] createDirectoryAtPath:mDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+    });
     ZLMOD_LOG(@"antirecall: all local history and media vault cleared");
 }
 
 @end
 
-#pragma mark - Verified ChatEntity / ChatResourcePath / ZLImageCache Photo Extraction
+#pragma mark - Lock-Free ChatEntity / ChatResourcePath Photo Extraction (Zero ZLImageCache Locks!)
 
 static BOOL ZLModIsPhotoChatEntity(id chatEntity) {
     if (!chatEntity) return NO;
@@ -932,9 +1030,10 @@ static NSArray<NSString *> *ZLModCollectPhotoURLsFromChat(id chat) {
 
     id rich = ZLModSafeObjectProperty(chat, sel_registerName("richMsgNormal"));
     if (rich) {
-        for (NSString *sel in @[@"downloadHDPhotoUrl", @"downloadHref", @"href", @"_serverHref",
-                                @"wHref", @"sendingHref", @"downloadThumbUrl", @"thumb",
-                                @"wThumbUrl", @"sendingThumbUrl"]) {
+        for (NSString *sel in @[@"downloadHDPhotoUrl", @"hdLink", @"downloadHref", @"href",
+                                @"_serverHref", @"__cloudHref", @"wHref", @"sendingHref",
+                                @"choicePhotoUrl", @"downloadThumbUrl", @"thumb", @"chatThumbUrl",
+                                @"attachThumbUrl", @"wThumbUrl", @"sendingThumbUrl"]) {
             addUrl(ZLModSafeStringProperty(rich, NSSelectorFromString(sel)));
         }
     }
@@ -945,17 +1044,17 @@ static NSArray<NSString *> *ZLModCollectPhotoURLsFromChat(id chat) {
     return [urls array];
 }
 
-static NSData *ZLModValidatedImageFileData(NSString *path) {
+static NSData *ZLModReadFastImageBytesAtPath(NSString *path) {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
-    NSData *raw = [NSData dataWithContentsOfFile:path];
-    if (raw.length < 128) return nil;
-    UIImage *img = [UIImage imageWithData:raw];
-    if (!img) return nil;
-    if (raw.length <= kZLModMaxEncryptedPhotoBytes) return raw;
-    return UIImageJPEGRepresentation(img, 0.82);
+    NSData *raw = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (!ZLModLooksLikeEncodedImageData(raw)) return nil;
+    // Copy into owned heap buffer so bytes survive if Zalo immediately unlinks `path` on recall.
+    return [NSData dataWithData:raw];
 }
 
+// Completely lock-free & non-blocking: reads ONLY local file bytes via header magic check
+// and inline base64 preview. NEVER calls ZLImageCache (which holds an internal semaphore)
+// and NEVER decodes UIImage on the main thread!
 static NSData *ZLModExtractPhotoBytesFromChat(id chat, BOOL *outIsFullQuality) {
     if (outIsFullQuality) *outIsFullQuality = NO;
     if (!chat) return nil;
@@ -964,7 +1063,7 @@ static NSData *ZLModExtractPhotoBytesFromChat(id chat, BOOL *outIsFullQuality) {
     id resPath = ZLModSafeObjectProperty(chat, sel_registerName("chatResourcePath"));
     if (resPath) {
         for (NSString *sel in @[@"absolutePathIfExisted", @"absolutePath", @"absoluteFallbackPath", @"documentPath"]) {
-            NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(resPath, NSSelectorFromString(sel)));
+            NSData *d = ZLModReadFastImageBytesAtPath(ZLModSafeStringProperty(resPath, NSSelectorFromString(sel)));
             if (d) {
                 if (outIsFullQuality) *outIsFullQuality = YES;
                 return d;
@@ -972,74 +1071,34 @@ static NSData *ZLModExtractPhotoBytesFromChat(id chat, BOOL *outIsFullQuality) {
         }
     }
 
-    for (NSString *sel in @[@"getResourceFilePath", @"getFileLocalPath", @"_localFilePath", @"_hdLinkLocal"]) {
-        NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(chat, NSSelectorFromString(sel)));
+    for (NSString *sel in @[@"getResourceFilePath", @"getFileLocalPath", @"_localFilePath", @"hdLinkLocal", @"_hdLinkLocal"]) {
+        NSData *d = ZLModReadFastImageBytesAtPath(ZLModSafeStringProperty(chat, NSSelectorFromString(sel)));
         if (d) {
             if (outIsFullQuality) *outIsFullQuality = YES;
             return d;
         }
     }
 
-    // 2. Zalo's ZLImageCache disk/memory cache keyed by remote URLs
-    NSArray<NSString *> *urls = ZLModCollectPhotoURLsFromChat(chat);
-    Class zlImgCacheCls = NSClassFromString(@"ZLImageCache");
-    SEL sharedCacheSel = sel_registerName("sharedImageCache");
-    if (zlImgCacheCls && [zlImgCacheCls respondsToSelector:sharedCacheSel] && urls.count > 0) {
-        @try {
-            id cache = ((id (*)(id, SEL))objc_msgSend)(zlImgCacheCls, sharedCacheSel);
-            SEL diskDataSel = sel_registerName("diskImageDataForURL:");
-            SEL memImgSel = sel_registerName("imageFromCacheForURL:prefix:");
-            for (NSString *u in urls) {
-                NSURL *nsu = [NSURL URLWithString:u];
-                if (cache && [cache respondsToSelector:diskDataSel]) {
-                    for (id arg in (nsu ? @[u, nsu] : @[u])) {
-                        id raw = ((id (*)(id, SEL, id))objc_msgSend)(cache, diskDataSel, arg);
-                        if ([raw isKindOfClass:[NSData class]] && ((NSData *)raw).length > 256 &&
-                            [UIImage imageWithData:(NSData *)raw] != nil) {
-                            NSData *d = (NSData *)raw;
-                            if (d.length <= kZLModMaxEncryptedPhotoBytes) {
-                                if (outIsFullQuality) *outIsFullQuality = (d.length > 16384);
-                                return d;
-                            }
-                        }
-                    }
-                }
-                if (cache && [cache respondsToSelector:memImgSel]) {
-                    for (id arg in (nsu ? @[u, nsu] : @[u])) {
-                        id imgObj = ((id (*)(id, SEL, id, id))objc_msgSend)(cache, memImgSel, arg, nil);
-                        if ([imgObj isKindOfClass:[UIImage class]]) {
-                            NSData *jpeg = UIImageJPEGRepresentation((UIImage *)imgObj, 0.88);
-                            if (jpeg.length > 0 && jpeg.length <= kZLModMaxEncryptedPhotoBytes) {
-                                if (outIsFullQuality) *outIsFullQuality = (jpeg.length > 16384);
-                                return jpeg;
-                            }
-                        }
-                    }
-                }
-            }
-        } @catch (__unused NSException *e) {}
-    }
-
-    // 3. Local thumbnail files via ChatResourcePath & ChatEntity
+    // 2. Local thumbnail files via ChatResourcePath & ChatEntity
     if (resPath) {
         for (NSString *sel in @[@"thumbAbsolutePath", @"thumbDocumentPath"]) {
-            NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(resPath, NSSelectorFromString(sel)));
+            NSData *d = ZLModReadFastImageBytesAtPath(ZLModSafeStringProperty(resPath, NSSelectorFromString(sel)));
             if (d) return d;
         }
     }
-    for (NSString *sel in @[@"getThumbAbsolutePath", @"getPreviewThumb", @"_previewThumb"]) {
-        NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(chat, NSSelectorFromString(sel)));
+    for (NSString *sel in @[@"getThumbAbsolutePath", @"getLocalThumbUrl", @"localThumbUrl", @"getPreviewThumb", @"_previewThumb"]) {
+        NSData *d = ZLModReadFastImageBytesAtPath(ZLModSafeStringProperty(chat, NSSelectorFromString(sel)));
         if (d) return d;
     }
 
-    // 4. Inline Base64 micro-preview on ChatEntity
+    // 3. Inline Base64 micro-preview on ChatEntity
     NSString *b64 = ZLModSafeStringProperty(chat, sel_registerName("getPreview64String"));
     if (b64.length > 32) {
         NSRange comma = [b64 rangeOfString:@","];
         NSString *cleanB64 = (comma.location != NSNotFound) ? [b64 substringFromIndex:comma.location + 1] : b64;
         NSData *decoded = [[NSData alloc] initWithBase64EncodedString:cleanB64
                                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
-        if (decoded.length > 64 && [UIImage imageWithData:decoded] != nil) {
+        if (ZLModLooksLikeEncodedImageData(decoded)) {
             return decoded;
         }
     }
@@ -1346,7 +1405,6 @@ static void ZLModCaptureRecalledEntity(id entity,
     doubleTap.numberOfTapsRequired = 2;
     [_imageView addGestureRecognizer:doubleTap];
 
-    // Frosted top bar
     UIVisualEffectView *topBar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
     topBar.frame = CGRectMake(0, 0, self.view.bounds.size.width, contentTop);
     topBar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
@@ -1383,7 +1441,6 @@ static void ZLModCaptureRecalledEntity(id entity,
         [self.view addSubview:capLbl];
     }
 
-    // Frosted bottom action bar
     UIVisualEffectView *bottomBar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
     bottomBar.frame = CGRectMake(0, self.view.bounds.size.height - bottomBarH, self.view.bounds.size.width, bottomBarH);
     bottomBar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
@@ -1538,8 +1595,8 @@ void ZLModPresentPhotoViewer(UIImage *photo,
 
 #pragma mark - Chat Bubble "Hiện / Ẩn / Lưu ảnh" In-Place Feature
 
-static const NSInteger kZLModActionUnhideRecall     = 99001;
-static const NSInteger kZLModActionHideRecall       = 99002;
+static const NSInteger kZLModActionUnhideRecall      = 99001;
+static const NSInteger kZLModActionHideRecall        = 99002;
 static const NSInteger kZLModActionSaveRecalledPhoto = 99003;
 
 static os_unfair_lock gUnhiddenLock = OS_UNFAIR_LOCK_INIT;
@@ -1622,12 +1679,10 @@ static NSString *ZLModResolveRecalledText(id chat, int64_t gid, int64_t cid) {
 
 static NSString *ZLModBubbleDisplayTextForUnhidden(id chat, int64_t gid, int64_t cid) {
     NSString *rawText = ZLModResolveRecalledText(chat, gid, cid);
-    UIImage *photo = ZLModExtractPhotoFromChat(chat, gid, cid);
-    if (!photo) {
+    BOOL hasPhoto = [[ZLModAntiRecallStore shared] hasRecalledImageForGlobalId:gid clientId:cid];
+    if (!hasPhoto) {
         return rawText;
     }
-    // Size the MessageTableItem bubble natively via non-breaking spacer lines so MenuButton
-    // expands cleanly around ZLModInlinePhotoOverlayView (~205pt wide x ~210pt tall + timestamp).
     NSString *widthBar = @"\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0";
     NSString *spacer = [NSString stringWithFormat:@"%@\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0", widthBar];
     BOOL hasRealCaption = (rawText.length > 0 && ![rawText isEqualToString:@"[Hình ảnh]"]);
@@ -1713,7 +1768,8 @@ static void ZLModSyncInlinePhotoOnMenuButton(UIView *menuBtnView, id chat) {
     NSString *sName = nil, *tid = nil;
     ZLModExtractChatEntityFields(chat, nil, &gid, &cid, NULL, &sName, NULL, &tid, NULL);
     NSString *scope = ZLModCurrentAccountScope();
-    if (!ZLModIsMessageUnhidden(scope, tid, gid, cid)) {
+    if (!ZLModIsMessageUnhidden(scope, tid, gid, cid) ||
+        ![[ZLModAntiRecallStore shared] hasRecalledImageForGlobalId:gid clientId:cid]) {
         [existing removeFromSuperview];
         return;
     }
@@ -1727,7 +1783,7 @@ static void ZLModSyncInlinePhotoOnMenuButton(UIView *menuBtnView, id chat) {
     NSString *rawCaption = ZLModResolveRecalledText(chat, gid, cid);
     BOOL hasCaption = (rawCaption.length > 0 && ![rawCaption isEqualToString:@"[Hình ảnh]"]);
     CGFloat pad = 8.0;
-    CGFloat bottomReserved = hasCaption ? 52.0 : 28.0; // leave room for caption & timestamp
+    CGFloat bottomReserved = hasCaption ? 52.0 : 28.0;
     CGFloat w = MAX(120.0, menuBtnView.bounds.size.width - pad * 2.0);
     CGFloat h = MAX(120.0, menuBtnView.bounds.size.height - pad - bottomReserved);
     CGRect frame = CGRectMake(pad, pad, w, h);
@@ -1885,8 +1941,8 @@ static BOOL ZLModIsChatRecalled(id chat, id item) {
     if (chat) {
         int64_t gid = 0, cid = 0;
         ZLModExtractChatEntityFields(chat, nil, &gid, &cid, NULL, NULL, NULL, NULL, NULL);
-        if ([[ZLModAntiRecallStore shared] recalledTextForGlobalId:gid clientId:cid].length > 0 ||
-            [[ZLModAntiRecallStore shared] recalledImageForGlobalId:gid clientId:cid] != nil) {
+        if ([[ZLModAntiRecallStore shared] hasRecalledImageForGlobalId:gid clientId:cid] ||
+            [[ZLModAntiRecallStore shared] recalledTextForGlobalId:gid clientId:cid].length > 0) {
             return YES;
         }
     }
@@ -2087,7 +2143,6 @@ void ZLModAntiRecallInstall(void) {
     // 3. ChatEntity resource-cleanup interception, preview & non-recursive message hooks
     Class chatEntityCls = gChatEntityClass;
     if (chatEntityCls) {
-        // Intercept BEFORE Zalo removes chatResourcePath.absolutePath / thumbAbsolutePath from disk!
         SEL cleanResSel = sel_registerName("cleanResourceForDeletedChatEntity");
         if (ZLModClassHasInstanceMethod(chatEntityCls, cleanResSel)) {
             IMP orig = class_getMethodImplementation(chatEntityCls, cleanResSel);
@@ -2263,7 +2318,7 @@ void ZLModAntiRecallInstall(void) {
         }
     }
 
-    // 4. MenuButton context menu ("Hiện" / "Lưu ảnh" / "Ẩn")
+    // 4. MenuButton context menu ("Hiện" / "Lưu ảnh" / "Ẩn") — O(1) lock-free check on long-press
     Class menuBtnCls = NSClassFromString(@"MenuButton");
     if (menuBtnCls) {
         SEL showMenuSel = sel_registerName("showContextMenuViewWithMenuItemArray:hasReaction:");
@@ -2304,18 +2359,18 @@ void ZLModAntiRecallInstall(void) {
                                 }
 
                                 id template = mutableItems.firstObject;
-                                UIImage *photo = ZLModExtractPhotoFromChat(chat, gid, cid);
+                                BOOL hasPhoto = [[ZLModAntiRecallStore shared] hasRecalledImageForGlobalId:gid clientId:cid];
                                 if (isUnhidden) {
                                     id hideItem = ZLModMakeRecallMenuItem(template, @"Ẩn", @"eye.slash", kZLModActionHideRecall);
                                     if (hideItem) [mutableItems insertObject:hideItem atIndex:0];
-                                    if (photo) {
+                                    if (hasPhoto) {
                                         id saveItem = ZLModMakeRecallMenuItem(template, @"Lưu ảnh", @"square.and.arrow.down", kZLModActionSaveRecalledPhoto);
                                         if (saveItem) [mutableItems insertObject:saveItem atIndex:0];
                                     }
                                 } else {
                                     id showItem = ZLModMakeRecallMenuItem(template, @"Hiện", @"eye", kZLModActionUnhideRecall);
                                     if (showItem) [mutableItems insertObject:showItem atIndex:0];
-                                    if (photo) {
+                                    if (hasPhoto) {
                                         id saveItem = ZLModMakeRecallMenuItem(template, @"Lưu ảnh", @"square.and.arrow.down", kZLModActionSaveRecalledPhoto);
                                         if (saveItem) [mutableItems insertObject:saveItem atIndex:1];
                                     }

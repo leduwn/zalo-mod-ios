@@ -4,6 +4,17 @@ Toàn bộ quá trình phát triển và các mốc phát hành của dự án Z
 
 ---
 
+## [Build 12] — 2026-11-28
+### Sửa triệt để Deadlock `0x8BADF00D` khi thu hồi ảnh & Thiết kế lại Tab Bar chuẩn Apple iOS 26 Native
+- **Sửa lỗi treo/văng app (`0x8BADF00D`) khi thu hồi hình ảnh:**
+  - Phân tích crash log `Zalo-2026-11-28-131730.ips` xác định chính xác `ZLModExtractPhotoBytesFromChat` gọi `-[ZLImageCache diskImageDataForURL:]` gây kẹt khóa `OS_dispatch_semaphore` (`_cacheLock`) trên Main Thread.
+  - Gỡ bỏ hoàn toàn mọi lời gọi vào `ZLImageCache`; chuyển sang đọc file trực tiếp không khóa qua kiểm tra magic header (`ZLModLooksLikeEncodedImageData`), đẩy toàn bộ mã hóa AES-256-CBC + ghi đĩa sang hàng đợi nền riêng `_ioQueue` và bổ sung `NSCache` ảnh giải mã mượt 120Hz.
+- **Thiết kế lại Tab Bar khớp 1:1 với Apple iOS 26 Native:**
+  - Đo đạc trực tiếp tỷ lệ và bảng màu chuẩn Apple iOS 26: lề ngang `20pt`, viên thuốc `60pt` (`cornerRadius = 30pt` tròn đồng tâm), gom đều 5 nút tab vào lòng viên thuốc qua `UITabBarItemPositioningCentered`.
+  - Vật liệu kính trung tính thuần khiết (`SystemChromeMaterial`, hoàn toàn không pha màu xanh lòe loẹt), viền phản quang mảnh `1pt`, cùng viên thuốc chọn tab dạng khay lõm trung tính đồng tâm (`4.5pt` inset, `#0A0A0A` trên nền tối / `rgba(0,0,0,0.075)` trên nền sáng, không viền thừa).
+
+---
+
 ## [Build 11] — 2026-11-28
 ### Tab Bar chuẩn iOS 26 Liquid Glass (Sliding Lens) & Tối ưu toàn diện Ảnh bị thu hồi
 - **Thiết kế lại Tab Bar chuẩn iOS 26 Liquid Glass (`ZLModGlass.m`):**

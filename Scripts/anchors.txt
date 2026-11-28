@@ -57,12 +57,12 @@ sel	getThumbAbsolutePath
 sel	getSrcUrl
 sel	getThumbUrl
 sel	getPreview64String
-sel	sharedImageCache
-sel	diskImageDataForURL:
-sel	imageFromCacheForURL:prefix:
 sel	displayTalkTableItem:shouldRetryDownload:
 sel	tabBar:didSelectItem:
 sel	setSelectedIndex:
+sel	changeSelectedTabIndex:
+sel	skinDidChange
+sel	_reloadTabBarAppearanceWithNotification:
 sel	updateThemeTabbar
 sel	sendChat:checkUpload:
 sel	didLogout
@@ -102,7 +102,6 @@ cls	TalkTableItem
 cls	MenuButton
 cls	ChatResourcePath
 cls	RichMessageContent
-cls	ZLImageCache
 cls	ALChatTableItemCell
 cls	ZTabbarProcessor
 cls	AZColor

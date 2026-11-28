@@ -100,11 +100,14 @@ class Build10RegressionTests(unittest.TestCase):
         packager = (ROOT / "Packaging" / "package_ipa.py").read_text(encoding="utf-8")
         self.assertIn("-framework Photos", makefile)
         self.assertIn("NSPhotoLibraryAddUsageDescription", packager)
+        # Must NEVER call ZLImageCache (holds internal semaphore _cacheLock -> 0x8BADF00D deadlock!)
+        self.assertNotIn("diskImageDataForURL:", anti)
+        self.assertNotIn("imageFromCacheForURL:prefix:", anti)
         for symbol in (
             "ZLModAntiRecallMedia",
+            "ZLModLooksLikeEncodedImageData",
             "cleanResourceForDeletedChatEntity",
             "chatResourcePath",
-            "ZLImageCache",
             "schedulePhotoFetchForURLs:",
             "ZLModInlinePhotoOverlayView",
             "displayTalkTableItem:shouldRetryDownload:",
