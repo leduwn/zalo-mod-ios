@@ -93,6 +93,10 @@ class Build10RegressionTests(unittest.TestCase):
         self.assertIn("selectionLensView", glass)
         self.assertIn("specularRimGradient", glass)
         self.assertIn("tabBar:didSelectItem:", glass)
+        self.assertIn("UIGlassEffect", glass)
+        self.assertIn("ZLModGlassTabItemView", glass)
+        self.assertIn("UIRectEdgeBottom", glass)
+        self.assertIn("handleLiquidTouch:", glass)
 
     def test_recalled_photo_vault_and_inline_bubble_hooks(self):
         anti = (SOURCES / "ZLModAntiRecall.m").read_text(encoding="utf-8")

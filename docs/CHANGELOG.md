@@ -4,6 +4,18 @@ Toàn bộ quá trình phát triển và các mốc phát hành của dự án Z
 
 ---
 
+## [Build 14] — 2026-11-28
+### Thiết kế lại toàn diện Liquid Glass Tab Bar chuẩn iOS 26 Native (UIGlassEffect + Chạm lướt đàn hồi + Xóa hoàn toàn thanh đáy Footer)
+- ** Tích hợp trực tiếp GPU `UIGlassEffect` & `UICornerConfiguration` của iOS 26 (`ZLModGlass.m`):**
+  - Tự động kích hoạt lớp kính khúc xạ `UIGlassEffect` (`interactive = YES`) gốc của Apple trên iOS 26+ (cùng lớp dự phòng `SystemChromeMaterial` trên iOS 15–18), khớp chuẩn với thiết kế `UITabBar` native của iOS 26.
+- **Sửa triệt để lỗi lệch tâm biểu tượng/viên thuốc & độ cứng khi chạm:**
+  - Thay thế các `UITabBarButton` bị ép `Fill` lệch lề của Zalo bằng hệ thống ô `ZLModGlassTabItemView` chia khe đồng tâm chính xác 100% (`4.0pt` inset, 0.0pt sai lệch ở cả 5 tab) đồng bộ trực tiếp icon, tiêu đề và chấm/số tin chưa đọc (`refreshAllBadgeAllTabbar`).
+  - Bổ sung vật lý chạm & lướt mượt mà (`handleLiquidTouch:`): nhấn chạm phồng giọt nước, kéo ngón tay trượt liên tục qua các tab có biến dạng đàn hồi theo vận tốc kèm rung phản hồi xúc giác (`UISelectionFeedbackGenerator`), và nảy icon khi thả tay.
+- **Xóa bỏ hoàn toàn dải nền đặc (Footer 83pt) dưới đáy màn hình:**
+  - Mở khóa `UIRectEdgeBottom` trên toàn bộ ViewController gốc của các tab (ghi đè `setEdgesForExtendedLayout:0` của `UXViewController`), kéo tràn danh sách nội dung xuống tận mép dưới màn hình ngay dưới viên thuốc kính mờ và cho phép chạm/cuộn xuyên qua vùng ngoài viên thuốc.
+
+---
+
 ## [Build 13] — 2026-11-28
 ### Bổ sung mục "Zalo Mod" trong Cài đặt Zalo, Việt hóa & Tinh gọn toàn diện UI, ghi danh tác giả Duwn
 - **Sửa triệt để lỗi thiếu lối vào giao diện trong Cài đặt Zalo (`ZLModSettings.m`):**
