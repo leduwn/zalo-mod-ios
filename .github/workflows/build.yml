@@ -80,8 +80,5 @@ jobs:
             Original Photo Default, ZCloud premium unlock, video transcode bypass,
             server TTL/upload limit override, group admin/owner spoofing, chat-head overlay.
           files: |
-            build/ZLMod-*.zip
             build/libZLMod.dylib
             build/libZLMod.dylib.sha256
-            build/IMPLEMENTATION-REPORT.md
-            build/COMPATIBILITY-REPORT.md
