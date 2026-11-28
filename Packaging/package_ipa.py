@@ -199,6 +199,11 @@ def repackage(
 
         main_plist["CFBundleIdentifier"] = bundle_id
         main_plist["CFBundleDisplayName"] = display_name
+        if "NSPhotoLibraryAddUsageDescription" not in main_plist:
+            main_plist["NSPhotoLibraryAddUsageDescription"] = main_plist.get(
+                "NSPhotoLibraryUsageDescription",
+                "Cho phép lưu hình ảnh vào Thư viện Ảnh trên thiết bị.",
+            )
         print(f"[+] Updated Bundle ID:    {bundle_id}")
         print(f"[+] Updated Display Name: {display_name}")
 

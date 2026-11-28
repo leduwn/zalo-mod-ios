@@ -4,6 +4,20 @@ Toàn bộ quá trình phát triển và các mốc phát hành của dự án Z
 
 ---
 
+## [Build 11] — 2026-11-28
+### Tab Bar chuẩn iOS 26 Liquid Glass (Sliding Lens) & Tối ưu toàn diện Ảnh bị thu hồi
+- **Thiết kế lại Tab Bar chuẩn iOS 26 Liquid Glass (`ZLModGlass.m`):**
+  - Mở khóa hiển thị xuyên thấu (`translucent` + ẩn `_UIBarBackground` + mở rộng vùng nội dung dưới Tab Bar) để danh sách tin nhắn/bảng tin trôi mượt dưới lớp kính mờ.
+  - Cấu trúc quang học đa lớp: lõi `UIBlurEffectStyleSystemUltraThinMaterial`, lớp ánh xạ kính băng (`bodySheenGradient`), viền phản quang chéo 3D (`specularRimGradient` + `CAShapeLayer`) sắc nét ngay cả trên nền trắng tinh.
+  - Bổ sung **viên thuốc chọn tab động (`selectionLensView`)** tự trượt mượt theo chuyển động lò xo iOS (`spring damping 0.75`) khi chuyển giữa các tab `Tin nhắn`, `Danh bạ`, `Khám phá`, `Tường nhà`, `Cá nhân`.
+- **Bắt, mã hóa lưu HD (15 MB) và hiển thị trực tiếp Ảnh bị thu hồi ngay trong ô chat (`ZLModAntiRecall.m`):**
+  - Khai thác đúng hệ thống lưu ảnh của Zalo (`ChatResourcePath` → `absolutePathIfExisted`/`absolutePath`/`thumbAbsolutePath`, `ZLImageCache` → `diskImageDataForURL:`/`imageFromCacheForURL:prefix:`, `getSrcUrl`/`getThumbUrl`, `getPreview64String`) và chặn trước `-[ChatEntity cleanResourceForDeletedChatEntity]` ngay trước khi Zalo xóa file ảnh gốc.
+  - Tự động tải dự phòng bất đồng bộ ảnh chất lượng cao vào kho mã hóa riêng `ZLModAntiRecallMedia/*.enc` (AES-256-CBC + HMAC-SHA256 trong Keychain, tối đa `15 MB`/ảnh).
+  - Khi bấm **"Hiện"** trên ảnh thu hồi: hiển thị trực tiếp khung ảnh bo góc ngay bên trong bong bóng chat (`ZLModInlinePhotoOverlayView`), chạm vào để phóng to 1x–4x, **Lưu Ảnh** vào Camera Roll (qua `PHPhotoLibrary` + tự động bổ sung `NSPhotoLibraryAddUsageDescription`), **Sao chép** hoặc **Chia sẻ**; giữ lì có thêm nút **"Lưu ảnh"** nhanh và **"Ẩn"**.
+  - Màn hình `Ghost Preview History` hiển thị ảnh thu nhỏ trực tiếp và mở trình xem ảnh toàn màn hình khi chạm vào.
+
+---
+
 ## [Build 10] — 2026-11-28
 ### Sửa triệt để Anti-Recall (Crash đệ quy + Bắt thu hồi Undo), Liquid Glass Tab Bar & UISwitch iOS 26
 - **Sửa lỗi văng app ngay lập tức khi bật Anti-Recall và nhấn giữ tin nhắn trong đoạn chat:**

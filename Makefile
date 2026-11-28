@@ -24,7 +24,7 @@ CFLAGS := -arch $(ARCH) \
           -O2 -Wall -Wextra -Wno-unused-parameter \
           -install_name @rpath/libZLMod.dylib
 
-FRAMEWORKS := -framework UIKit -framework Foundation -framework QuartzCore -framework Security
+FRAMEWORKS := -framework UIKit -framework Foundation -framework QuartzCore -framework Security -framework Photos
 
 all: $(TARGET)
 

@@ -8,6 +8,7 @@
 //   - ZLModLogViewerController (redacted bounded log viewer + clear)
 
 #import "ZLMod.h"
+#import <QuartzCore/QuartzCore.h>
 
 extern NSString *ZLModGlassMaterialDescription(void);
 
@@ -191,10 +192,19 @@ extern NSString *ZLModGlassMaterialDescription(void);
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
     fmt.dateFormat = @"yyyy-MM-dd HH:mm:ss";
 
-    cell.textLabel.text = [NSString stringWithFormat:@"Hội thoại %@ • Người gửi %@",
+    BOOL hasPhoto = [rec[@"hasPhoto"] boolValue];
+    UIImage *thumb = hasPhoto ? [[ZLModAntiRecallStore shared] revealImageForEntryKey:rec[@"key"]] : nil;
+    cell.imageView.image = thumb;
+    cell.imageView.layer.cornerRadius = 6.0;
+    cell.imageView.clipsToBounds = YES;
+
+    cell.textLabel.text = [NSString stringWithFormat:@"%@Hội thoại %@ • Người gửi %@",
+                           hasPhoto ? @"🖼 " : @"",
                            rec[@"threadHash"] ?: @"none",
                            rec[@"senderHash"] ?: @"none"];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"Lưu lúc %@ (Chạm để giải mã)", [fmt stringFromDate:savedDate]];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"Lưu lúc %@ (%@)",
+                                 [fmt stringFromDate:savedDate],
+                                 hasPhoto ? @"Chạm để xem / lưu ảnh" : @"Chạm để giải mã"];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -206,7 +216,14 @@ extern NSString *ZLModGlassMaterialDescription(void);
 
     NSDictionary *rec = self.entries[(NSUInteger)indexPath.row];
     NSString *key = rec[@"key"];
+    UIImage *photo = [[ZLModAntiRecallStore shared] revealImageForEntryKey:key];
     NSString *revealed = [[ZLModAntiRecallStore shared] revealTextForEntryKey:key];
+
+    if (photo) {
+        ZLModPresentPhotoViewer(photo, rec[@"senderHash"], revealed, self);
+        return;
+    }
+
     if (!revealed) {
         revealed = @"Không thể giải mã bản ghi này (khóa hoặc ngữ cảnh không khớp).";
     }

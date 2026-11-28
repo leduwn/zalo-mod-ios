@@ -1,9 +1,12 @@
 // language: Objective-C, file: ZLModAntiRecall.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.01, arm64)
 // Local-only Anti-Recall Ghost Preview with Keychain-backed AES-256-CBC + HMAC-SHA256
-// storage, 14-day TTL pruning, account-scope isolation, and explicit local-copy labeling.
+// storage, dedicated encrypted HD photo vault, proactive media rescue before deletion,
+// inline photo rendering inside chat bubbles, and zoom/save/share viewer.
 // Never mutates Zalo's SQLite database or ChatEntity.message property.
 
 #import "ZLMod.h"
+#import <Photos/Photos.h>
+#import <QuartzCore/QuartzCore.h>
 #import <os/lock.h>
 #import <math.h>
 
@@ -12,7 +15,8 @@ NSString *const ZLModAntiRecallNoticePrefix = @"[ZLMod Bản sao cục bộ — 
 static const NSTimeInterval kZLModAntiRecallTTLSeconds = 14.0 * 86400.0;
 static const NSUInteger kZLModMaxPersistedRecalls = 300;
 static const NSUInteger kZLModMaxLiveSnapshots = 600;
-static const NSUInteger kZLModMaxEncryptedPhotoBytes = 512 * 1024;
+static const NSUInteger kZLModMaxEncryptedPhotoBytes = 15 * 1024 * 1024; // 15 MB HD vault limit
+static const NSInteger kZLModInlinePhotoOverlayTag = 0x5A4C5048; // 'ZLPH'
 
 static Class gChatEntityClass = Nil;
 static IMP gOrigChatEntityMessageIMP = NULL;
@@ -28,12 +32,15 @@ static __thread BOOL gInChatEntityMessageHook = NO;
 @property (nonatomic, copy) NSString *threadId;
 @property (nonatomic, assign) NSTimeInterval timestamp;
 @property (nonatomic, strong) NSData *imageData;
+@property (nonatomic, assign) BOOL isFullQualityImage;
+@property (nonatomic, copy) NSArray<NSString *> *candidateImageURLs;
 @end
 
 @implementation ZLModLiveMessageSnapshot
 @end
 
 static void ZLModClearUnhiddenMessages(void);
+static BOOL ZLModIsMessageUnhidden(NSString *accountScope, NSString *threadId, int64_t gid, int64_t cid);
 
 static BOOL ZLModTextLooksLikeRecallPlaceholder(NSString *text) {
     if (![text isKindOfClass:[NSString class]] || text.length == 0) return NO;
@@ -58,13 +65,69 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     return ZLModSafeStringProperty(chatEntity, msgSel);
 }
 
+static void ZLModSaveImageToPhotoLibrary(UIImage *image) {
+    if (!image) return;
+    void (^fallbackWrite)(void) = ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIImageWriteToSavedPhotosAlbum(image, nil, nil, NULL);
+            ZLModShowToast(@"Đã lưu ảnh vào Thư viện Ảnh");
+        });
+    };
+
+    if (@available(iOS 14.0, *)) {
+        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
+            if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
+                [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                    [PHAssetCreationRequest creationRequestForAssetFromImage:image];
+                } completionHandler:^(BOOL success, NSError *error) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (success && !error) {
+                            ZLModShowToast(@"Đã lưu ảnh vào Thư viện Ảnh");
+                        } else {
+                            fallbackWrite();
+                        }
+                    });
+                }];
+            } else {
+                // If Info.plist only declared NSPhotoLibraryUsageDescription, request standard read/write auth.
+                [PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus rwStatus) {
+                    if (rwStatus == PHAuthorizationStatusAuthorized || rwStatus == PHAuthorizationStatusLimited) {
+                        [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+                            [PHAssetCreationRequest creationRequestForAssetFromImage:image];
+                        } completionHandler:^(BOOL success, NSError *error) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if (success && !error) {
+                                    ZLModShowToast(@"Đã lưu ảnh vào Thư viện Ảnh");
+                                } else {
+                                    ZLModShowToast(@"Không thể lưu ảnh — hãy cấp quyền Ảnh cho Zalo");
+                                }
+                            });
+                        }];
+                    } else {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            ZLModShowToast(@"Chưa cấp quyền Thư viện Ảnh trong Cài đặt iOS");
+                        });
+                    }
+                }];
+            }
+        }];
+    } else {
+        fallbackWrite();
+    }
+}
+
+#pragma mark - Encrypted Store & HD Media Vault
+
 @interface ZLModAntiRecallStore () {
     os_unfair_lock _lock;
 }
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *records;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, ZLModLiveMessageSnapshot *> *liveByKey;
 @property (nonatomic, strong) NSMutableArray<NSString *> *liveOrder;
+@property (nonatomic, strong) NSMutableSet<NSString *> *inFlightPhotoKeys;
 @property (nonatomic, copy) NSString *storagePath;
+@property (nonatomic, copy) NSString *mediaDirPath;
+@property (nonatomic, strong) NSURLSession *mediaSession;
 @end
 
 @implementation ZLModAntiRecallStore
@@ -85,10 +148,21 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
         _records = [NSMutableDictionary dictionary];
         _liveByKey = [NSMutableDictionary dictionary];
         _liveOrder = [NSMutableArray array];
+        _inFlightPhotoKeys = [NSMutableSet set];
 
         NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
         _storagePath = [docs stringByAppendingPathComponent:@"ZLModAntiRecall.plist"];
+        _mediaDirPath = [docs stringByAppendingPathComponent:@"ZLModAntiRecallMedia"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:_mediaDirPath
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 10.0;
+        cfg.timeoutIntervalForResource = 15.0;
+        _mediaSession = [NSURLSession sessionWithConfiguration:cfg];
 
         [self loadFromDiskLocked];
         [self pruneExpiredLockedAndPersist:YES];
@@ -98,8 +172,6 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
                         object:nil
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(__unused NSNotification *note) {
-            // Keep bounded live snapshots across brief app switches so offline/socket
-            // recalls arriving on resume still resolve pre-recall content.
             [self pruneExpiredEntries];
         }];
 
@@ -140,8 +212,6 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     return self;
 }
 
-#pragma mark - Keys & metadata binding
-
 + (NSString *)primaryKeyForAccountScope:(NSString *)scope globalId:(int64_t)globalId clientId:(int64_t)clientId {
     if (scope.length == 0) return nil;
     if (globalId > 0) {
@@ -176,7 +246,17 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     return [meta copy];
 }
 
-#pragma mark - Disk persistence
+- (NSString *)encryptedMediaFileNameForKey:(NSString *)key {
+    NSString *hex = ZLModSha256Hex(key);
+    if (hex.length < 24) return nil;
+    return [NSString stringWithFormat:@"img_%@.enc", [hex substringToIndex:32]];
+}
+
+- (void)removeMediaFileNamed:(NSString *)fileName {
+    if (![fileName isKindOfClass:[NSString class]] || fileName.length == 0) return;
+    NSString *fullPath = [self.mediaDirPath stringByAppendingPathComponent:fileName.lastPathComponent];
+    [[NSFileManager defaultManager] removeItemAtPath:fullPath error:nil];
+}
 
 - (void)loadFromDiskLocked {
     if (![[NSFileManager defaultManager] fileExistsAtPath:self.storagePath]) return;
@@ -230,8 +310,10 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     }];
 
     BOOL mutated = NO;
-    if (expiredKeys.count > 0) {
-        [self.records removeObjectsForKeys:expiredKeys];
+    for (NSString *key in expiredKeys) {
+        NSDictionary *rec = self.records[key];
+        [self removeMediaFileNamed:rec[@"photoFile"]];
+        [self.records removeObjectForKey:key];
         mutated = YES;
     }
 
@@ -241,7 +323,9 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
         }];
         NSUInteger excess = self.records.count - kZLModMaxPersistedRecalls;
         for (NSUInteger i = 0; i < excess && i < sortedKeys.count; i++) {
-            [self.records removeObjectForKey:sortedKeys[i]];
+            NSString *k = sortedKeys[i];
+            [self removeMediaFileNamed:self.records[k][@"photoFile"]];
+            [self.records removeObjectForKey:k];
         }
         mutated = YES;
     }
@@ -257,12 +341,11 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     os_unfair_lock_unlock(&_lock);
 }
 
-#pragma mark - Live in-memory snapshot cache (bounded, purged on disable/logout)
-
 - (void)purgeLiveSnapshots {
     os_unfair_lock_lock(&_lock);
     [self.liveByKey removeAllObjects];
     [self.liveOrder removeAllObjects];
+    [self.inFlightPhotoKeys removeAllObjects];
     os_unfair_lock_unlock(&_lock);
 }
 
@@ -273,10 +356,17 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
                              senderId:(NSString *)senderId
                              threadId:(NSString *)threadId
                             timestamp:(NSTimeInterval)timestamp
-                            imageData:(NSData *)imageData {
+                            imageData:(NSData *)imageData
+                        isFullQuality:(BOOL)isFullQuality
+                            imageURLs:(NSArray<NSString *> *)imageURLs {
     if (![[ZLModPreferences shared] boolForKey:kZLModAntiRecall]) return;
-    if ((![message isKindOfClass:[NSString class]] || message.length == 0) && imageData.length == 0) return;
-    if (ZLModTextLooksLikeRecallPlaceholder(message)) return;
+    if ((![message isKindOfClass:[NSString class]] || message.length == 0) &&
+        imageData.length == 0 && imageURLs.count == 0) {
+        return;
+    }
+    if (ZLModTextLooksLikeRecallPlaceholder(message) && imageData.length == 0 && imageURLs.count == 0) {
+        return;
+    }
 
     NSString *scope = ZLModCurrentAccountScope();
     NSString *primaryKey = [[self class] primaryKeyForAccountScope:scope globalId:globalId clientId:clientId];
@@ -288,7 +378,9 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     snap.globalId = (globalId > 0) ? globalId : snap.globalId;
     snap.clientId = (clientId > 0) ? clientId : snap.clientId;
     snap.accountScope = scope;
-    if (message.length > 0) snap.message = message;
+    if (message.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(message)) {
+        snap.message = message;
+    }
     if (senderName.length > 0) snap.senderName = senderName;
     else if (!snap.senderName) snap.senderName = @"";
     if (senderId.length > 0) snap.senderId = senderId;
@@ -297,8 +389,15 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     else if (!snap.threadId) snap.threadId = @"";
     if (timestamp > 0) snap.timestamp = timestamp;
     else if (snap.timestamp <= 0) snap.timestamp = [[NSDate date] timeIntervalSince1970];
+
     if (imageData.length > 0 && imageData.length <= kZLModMaxEncryptedPhotoBytes) {
-        snap.imageData = imageData;
+        if (!snap.imageData || isFullQuality || imageData.length > snap.imageData.length) {
+            snap.imageData = imageData;
+            snap.isFullQualityImage = isFullQuality || snap.isFullQualityImage;
+        }
+    }
+    if (imageURLs.count > 0) {
+        snap.candidateImageURLs = imageURLs;
     }
 
     if (!existing) {
@@ -317,23 +416,6 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     os_unfair_lock_unlock(&_lock);
 }
 
-- (void)cacheLiveSnapshotWithGlobalId:(int64_t)globalId
-                             clientId:(int64_t)clientId
-                              message:(NSString *)message
-                           senderName:(NSString *)senderName
-                             senderId:(NSString *)senderId
-                             threadId:(NSString *)threadId
-                            timestamp:(NSTimeInterval)timestamp {
-    [self cacheLiveSnapshotWithGlobalId:globalId
-                               clientId:clientId
-                                message:message
-                             senderName:senderName
-                               senderId:senderId
-                               threadId:threadId
-                              timestamp:timestamp
-                              imageData:nil];
-}
-
 - (ZLModLiveMessageSnapshot *)liveSnapshotForAccountScope:(NSString *)scope
                                                  globalId:(int64_t)globalId
                                                  clientId:(int64_t)clientId {
@@ -350,8 +432,6 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     return snap;
 }
 
-#pragma mark - Encrypted recalled record persistence & lookup
-
 - (BOOL)saveSnapshotWithGlobalId:(int64_t)globalId
                         clientId:(int64_t)clientId
                          message:(NSString *)message
@@ -367,13 +447,35 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     NSString *key = [[self class] primaryKeyForAccountScope:scope globalId:globalId clientId:clientId];
     if (!key) return NO;
 
-    NSTimeInterval effectiveTs = (timestamp > 0) ? timestamp : [[NSDate date] timeIntervalSince1970];
+    os_unfair_lock_lock(&_lock);
+    NSDictionary *prev = self.records[key];
+    os_unfair_lock_unlock(&_lock);
+
+    // Keep identical quantized timestamp & threadId when upgrading an existing record with downloaded HD photo.
+    NSTimeInterval effectiveTs = prev[@"msgTimestamp"]
+        ? [prev[@"msgTimestamp"] doubleValue]
+        : ((timestamp > 0) ? timestamp : [[NSDate date] timeIntervalSince1970]);
     int64_t quantizedTs = (int64_t)llround(effectiveTs);
-    NSString *safeThread = threadId ?: @"";
+    NSString *safeThread = ([prev[@"threadId"] isKindOfClass:[NSString class]] && [prev[@"threadId"] length] > 0)
+        ? prev[@"threadId"]
+        : (threadId ?: @"");
     NSString *safeSender = (senderName.length > 0) ? senderName : @"Người gửi";
-    NSString *safeMsg = (message.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(message))
-        ? message
-        : @"[Hình ảnh]";
+
+    NSString *existingPlainMsg = nil;
+    if (prev) {
+        existingPlainMsg = [self decryptMessageFromRecord:prev expectedScope:scope];
+    }
+    NSString *safeMsg = nil;
+    if (message.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(message) &&
+        ![message isEqualToString:@"[Hình ảnh]"]) {
+        safeMsg = message;
+    } else if (existingPlainMsg.length > 0 && ![existingPlainMsg isEqualToString:@"[Hình ảnh]"]) {
+        safeMsg = existingPlainMsg;
+    } else if (message.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(message)) {
+        safeMsg = message;
+    } else {
+        safeMsg = @"[Hình ảnh]";
+    }
 
     NSString *payloadText = [NSString stringWithFormat:@"%@\n%@", safeSender, safeMsg];
     NSData *metadata = [[self class] metadataForAccountScope:scope
@@ -384,11 +486,19 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     NSData *cipher = [[ZLModCryptoBox shared] encryptString:payloadText metadata:metadata];
     if (!cipher) return NO;
 
-    NSData *photoCipher = nil;
+    NSString *photoFileName = prev[@"photoFile"];
     if (imageData.length > 0 && imageData.length <= kZLModMaxEncryptedPhotoBytes) {
-        NSString *b64 = [imageData base64EncodedStringWithOptions:0];
-        if (b64.length > 0) {
-            photoCipher = [[ZLModCryptoBox shared] encryptString:b64 metadata:metadata];
+        NSData *encPhoto = [[ZLModCryptoBox shared] encryptData:imageData metadata:metadata];
+        NSString *candidateName = [self encryptedMediaFileNameForKey:key];
+        if (encPhoto.length > 0 && candidateName.length > 0) {
+            [[NSFileManager defaultManager] createDirectoryAtPath:self.mediaDirPath
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:nil];
+            NSString *fullPath = [self.mediaDirPath stringByAppendingPathComponent:candidateName];
+            if ([encPhoto writeToFile:fullPath options:NSDataWritingAtomic error:nil]) {
+                photoFileName = candidateName;
+            }
         }
     }
 
@@ -398,22 +508,21 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
         @"clientId": @(clientId),
         @"threadId": safeThread,
         @"threadHash": ZLModSafeIdHash(safeThread),
-        @"senderHash": ZLModSafeIdHash(senderId ?: @""),
+        @"senderHash": prev[@"senderHash"] ?: ZLModSafeIdHash(senderId ?: @""),
         @"msgTimestamp": @(quantizedTs),
-        @"savedAt": @([[NSDate date] timeIntervalSince1970]),
+        @"savedAt": prev[@"savedAt"] ?: @([[NSDate date] timeIntervalSince1970]),
         @"cipher": cipher
     } mutableCopy];
-    if (photoCipher) {
-        record[@"photoCipher"] = photoCipher;
+    if (photoFileName.length > 0) {
+        record[@"photoFile"] = photoFileName;
+        record[@"hasPhoto"] = @YES;
+    } else if (prev[@"photoCipher"]) {
+        record[@"photoCipher"] = prev[@"photoCipher"];
+        record[@"hasPhoto"] = @YES;
     }
 
     BOOL saved = NO;
     os_unfair_lock_lock(&_lock);
-    NSDictionary *prev = self.records[key];
-    // Preserve previously captured photoCipher if a duplicate recall callback arrives without imageData.
-    if (!record[@"photoCipher"] && prev[@"photoCipher"]) {
-        record[@"photoCipher"] = prev[@"photoCipher"];
-    }
     self.records[key] = [record copy];
     [self pruneExpiredLockedAndPersist:NO];
     saved = [self persistLocked];
@@ -503,24 +612,35 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     return [plain substringFromIndex:nl.location + 1];
 }
 
-- (UIImage *)recalledImageForGlobalId:(int64_t)globalId clientId:(int64_t)clientId {
-    NSString *scope = ZLModCurrentAccountScope();
-    if (scope.length == 0) return nil;
+- (UIImage *)decryptImageFromRecord:(NSDictionary *)rec expectedScope:(NSString *)scope {
+    if (!rec || scope.length == 0) return nil;
+    NSString *recScope = rec[@"accountScope"];
+    if (![recScope isKindOfClass:[NSString class]] || ![recScope isEqualToString:scope]) return nil;
 
-    os_unfair_lock_lock(&_lock);
-    NSDictionary *rec = [self recordLockedForAccountScope:scope globalId:globalId clientId:clientId];
-    os_unfair_lock_unlock(&_lock);
+    int64_t gid = [rec[@"globalId"] longLongValue];
+    int64_t cid = [rec[@"clientId"] longLongValue];
+    NSString *tid = [rec[@"threadId"] isKindOfClass:[NSString class]] ? rec[@"threadId"] : @"";
+    NSTimeInterval msgTs = [rec[@"msgTimestamp"] doubleValue];
+    NSData *meta = [[self class] metadataForAccountScope:scope
+                                                globalId:gid
+                                                clientId:cid
+                                                threadId:tid
+                                               timestamp:msgTs];
 
-    if (rec && [rec[@"photoCipher"] isKindOfClass:[NSData class]]) {
-        int64_t gid = [rec[@"globalId"] longLongValue];
-        int64_t cid = [rec[@"clientId"] longLongValue];
-        NSString *tid = [rec[@"threadId"] isKindOfClass:[NSString class]] ? rec[@"threadId"] : @"";
-        NSTimeInterval msgTs = [rec[@"msgTimestamp"] doubleValue];
-        NSData *meta = [[self class] metadataForAccountScope:scope
-                                                    globalId:gid
-                                                    clientId:cid
-                                                    threadId:tid
-                                                   timestamp:msgTs];
+    NSString *photoFile = rec[@"photoFile"];
+    if ([photoFile isKindOfClass:[NSString class]] && photoFile.length > 0) {
+        NSString *fullPath = [self.mediaDirPath stringByAppendingPathComponent:photoFile.lastPathComponent];
+        NSData *encBytes = [NSData dataWithContentsOfFile:fullPath];
+        if (encBytes.length > 0) {
+            NSData *rawImg = [[ZLModCryptoBox shared] decryptRawData:encBytes metadata:meta];
+            if (rawImg.length > 0) {
+                UIImage *img = [UIImage imageWithData:rawImg];
+                if (img) return img;
+            }
+        }
+    }
+
+    if ([rec[@"photoCipher"] isKindOfClass:[NSData class]]) {
         NSString *b64 = [[ZLModCryptoBox shared] decryptData:rec[@"photoCipher"] metadata:meta];
         if (b64.length > 0) {
             NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
@@ -530,12 +650,37 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
             }
         }
     }
+    return nil;
+}
+
+- (UIImage *)recalledImageForGlobalId:(int64_t)globalId clientId:(int64_t)clientId {
+    NSString *scope = ZLModCurrentAccountScope();
+    if (scope.length == 0) return nil;
+
+    os_unfair_lock_lock(&_lock);
+    NSDictionary *rec = [self recordLockedForAccountScope:scope globalId:globalId clientId:clientId];
+    os_unfair_lock_unlock(&_lock);
+
+    UIImage *img = [self decryptImageFromRecord:rec expectedScope:scope];
+    if (img) return img;
 
     ZLModLiveMessageSnapshot *snap = [self liveSnapshotForAccountScope:scope globalId:globalId clientId:clientId];
     if (snap.imageData.length > 0) {
         return [UIImage imageWithData:snap.imageData];
     }
     return nil;
+}
+
+- (UIImage *)revealImageForEntryKey:(NSString *)entryKey {
+    NSString *scope = ZLModCurrentAccountScope();
+    if (scope.length == 0 || entryKey.length == 0) return nil;
+    NSString *prefix = [scope stringByAppendingString:@":"];
+    if (![entryKey hasPrefix:prefix]) return nil;
+
+    os_unfair_lock_lock(&_lock);
+    NSDictionary *rec = self.records[entryKey];
+    os_unfair_lock_unlock(&_lock);
+    return [self decryptImageFromRecord:rec expectedScope:scope];
 }
 
 - (NSString *)recalledTextForGlobalId:(int64_t)globalId clientId:(int64_t)clientId {
@@ -555,6 +700,103 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     return [NSString stringWithFormat:@"%@ %@", ZLModAntiRecallNoticePrefix, text];
 }
 
+- (void)schedulePhotoFetchForURLs:(NSArray<NSString *> *)urls
+                         globalId:(int64_t)globalId
+                         clientId:(int64_t)clientId
+                      persistNow:(BOOL)persistNow
+                       chatEntity:(id)chatEntity {
+    if (![[ZLModPreferences shared] boolForKey:kZLModAntiRecall] || urls.count == 0) return;
+    NSString *scope = ZLModCurrentAccountScope();
+    NSString *key = [[self class] primaryKeyForAccountScope:scope globalId:globalId clientId:clientId];
+    if (!key) return;
+
+    os_unfair_lock_lock(&_lock);
+    ZLModLiveMessageSnapshot *snap = self.liveByKey[key];
+    if (snap.isFullQualityImage && snap.imageData.length > 8192 && !persistNow) {
+        os_unfair_lock_unlock(&_lock);
+        return;
+    }
+    if ([self.inFlightPhotoKeys containsObject:key]) {
+        os_unfair_lock_unlock(&_lock);
+        return;
+    }
+    [self.inFlightPhotoKeys addObject:key];
+    os_unfair_lock_unlock(&_lock);
+
+    __weak id weakChat = chatEntity;
+    [self downloadFirstValidImageFromURLs:urls index:0 completion:^(NSData *imgBytes) {
+        os_unfair_lock_lock(&self->_lock);
+        [self.inFlightPhotoKeys removeObject:key];
+        BOOL hasPersistedRecord = (self.records[key] != nil);
+        os_unfair_lock_unlock(&self->_lock);
+
+        if (imgBytes.length == 0 || ![[ZLModPreferences shared] boolForKey:kZLModAntiRecall]) {
+            return;
+        }
+
+        ZLModLiveMessageSnapshot *curSnap = [self liveSnapshotForAccountScope:scope globalId:globalId clientId:clientId];
+        [self cacheLiveSnapshotWithGlobalId:globalId
+                                   clientId:clientId
+                                    message:curSnap.message ?: @"[Hình ảnh]"
+                                 senderName:curSnap.senderName
+                                   senderId:curSnap.senderId
+                                   threadId:curSnap.threadId
+                                  timestamp:curSnap.timestamp
+                                  imageData:imgBytes
+                              isFullQuality:YES
+                                  imageURLs:urls];
+
+        if (persistNow || hasPersistedRecord) {
+            [self saveSnapshotWithGlobalId:globalId
+                                  clientId:clientId
+                                   message:curSnap.message ?: @"[Hình ảnh]"
+                                senderName:curSnap.senderName
+                                  senderId:curSnap.senderId
+                                  threadId:curSnap.threadId
+                                 timestamp:curSnap.timestamp
+                                 imageData:imgBytes];
+        }
+
+        id strongChat = weakChat;
+        if (strongChat && ZLModIsMessageUnhidden(scope, curSnap.threadId, globalId, clientId)) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SEL reloadSel = sel_registerName("reloadCellIfNeed");
+                if ([strongChat respondsToSelector:reloadSel]) {
+                    ((void (*)(id, SEL))objc_msgSend)(strongChat, reloadSel);
+                }
+            });
+        }
+    }];
+}
+
+- (void)downloadFirstValidImageFromURLs:(NSArray<NSString *> *)urls
+                                  index:(NSUInteger)idx
+                             completion:(void (^)(NSData *data))completion {
+    if (idx >= urls.count) {
+        if (completion) completion(nil);
+        return;
+    }
+    NSString *urlStr = urls[idx];
+    NSURL *url = ([urlStr isKindOfClass:[NSString class]] && urlStr.length > 6) ? [NSURL URLWithString:urlStr] : nil;
+    if (!url || (![url.scheme.lowercaseString isEqualToString:@"https"] &&
+                 ![url.scheme.lowercaseString isEqualToString:@"http"])) {
+        [self downloadFirstValidImageFromURLs:urls index:idx + 1 completion:completion];
+        return;
+    }
+
+    NSURLSessionDataTask *task = [self.mediaSession dataTaskWithURL:url
+                                                  completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : 200;
+        if (!err && code >= 200 && code < 300 && data.length > 256 &&
+            data.length <= kZLModMaxEncryptedPhotoBytes && [UIImage imageWithData:data] != nil) {
+            if (completion) completion(data);
+        } else {
+            [self downloadFirstValidImageFromURLs:urls index:idx + 1 completion:completion];
+        }
+    }];
+    [task resume];
+}
+
 #pragma mark - History inspection & clearing
 
 - (NSArray<NSDictionary<NSString *, id> *> *)entriesForCurrentAccount {
@@ -569,6 +811,7 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
         if (![key hasPrefix:prefix]) return;
         NSTimeInterval savedAt = [rec[@"savedAt"] doubleValue];
         if (savedAt <= 0 || (now - savedAt) > kZLModAntiRecallTTLSeconds) return;
+        BOOL hasPhoto = [rec[@"hasPhoto"] boolValue] || (rec[@"photoFile"] != nil) || (rec[@"photoCipher"] != nil);
         [list addObject:@{
             @"key": key,
             @"globalId": rec[@"globalId"] ?: @0,
@@ -576,7 +819,8 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
             @"threadHash": rec[@"threadHash"] ?: @"none",
             @"senderHash": rec[@"senderHash"] ?: @"none",
             @"savedAt": @(savedAt),
-            @"msgTimestamp": rec[@"msgTimestamp"] ?: @(savedAt)
+            @"msgTimestamp": rec[@"msgTimestamp"] ?: @(savedAt),
+            @"hasPhoto": @(hasPhoto)
         }];
     }];
     os_unfair_lock_unlock(&_lock);
@@ -639,8 +883,11 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     for (NSString *k in self.records) {
         if ([k hasPrefix:prefix]) [toRemove addObject:k];
     }
+    for (NSString *k in toRemove) {
+        [self removeMediaFileNamed:self.records[k][@"photoFile"]];
+        [self.records removeObjectForKey:k];
+    }
     if (toRemove.count > 0) {
-        [self.records removeObjectsForKeys:toRemove];
         [self persistLocked];
     }
     os_unfair_lock_unlock(&_lock);
@@ -652,44 +899,151 @@ static NSString *ZLModRawChatMessage(id chatEntity) {
     os_unfair_lock_lock(&_lock);
     [self.records removeAllObjects];
     [[NSFileManager defaultManager] removeItemAtPath:self.storagePath error:nil];
+    [[NSFileManager defaultManager] removeItemAtPath:self.mediaDirPath error:nil];
+    [[NSFileManager defaultManager] createDirectoryAtPath:self.mediaDirPath
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
     os_unfair_lock_unlock(&_lock);
-    ZLMOD_LOG(@"antirecall: all local history cleared");
+    ZLMOD_LOG(@"antirecall: all local history and media vault cleared");
 }
 
 @end
 
-#pragma mark - ChatEntity inspection & media helpers
+#pragma mark - Verified ChatEntity / ChatResourcePath / ZLImageCache Photo Extraction
 
-static UIImage *ZLModExtractDirectPhotoFromChat(id chat) {
-    if (!chat) return nil;
-    for (NSString *selName in @[@"originalImage", @"thumbImage", @"photo", @"image"]) {
-        id img = ZLModSafeObjectProperty(chat, NSSelectorFromString(selName));
-        if ([img isKindOfClass:[UIImage class]]) return (UIImage *)img;
-    }
-    NSArray<NSString *> *pathSelectors = @[
-        @"_localFilePath", @"_hdLinkLocal", @"hdLocalFilePath",
-        @"chatlocalpath", @"backupFilePathAbs", @"dataFilePath",
-        @"filePathStr", @"getPreviewThumb", @"_previewThumb"
-    ];
-    for (NSString *selName in pathSelectors) {
-        NSString *path = ZLModSafeStringProperty(chat, NSSelectorFromString(selName));
-        if (path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
-            UIImage *img = [UIImage imageWithContentsOfFile:path];
-            if (img) return img;
-        }
-    }
-    return nil;
+static BOOL ZLModIsPhotoChatEntity(id chatEntity) {
+    if (!chatEntity) return NO;
+    return ZLModSafeBoolProperty(chatEntity, sel_registerName("isPhotoType"), NO) ||
+           ZLModSafeBoolProperty(chatEntity, sel_registerName("isMessagePhoto"), NO) ||
+           ZLModSafeBoolProperty(chatEntity, sel_registerName("isPhotoFileType"), NO) ||
+           ZLModSafeBoolProperty(chatEntity, sel_registerName("isGifPhotoType"), NO);
 }
 
-static NSData *ZLModExtractCompressedPhotoData(id chat) {
-    UIImage *img = ZLModExtractDirectPhotoFromChat(chat);
-    if (!img) return nil;
-    for (NSNumber *q in @[@0.72, @0.5, @0.3]) {
-        NSData *jpeg = UIImageJPEGRepresentation(img, (CGFloat)q.doubleValue);
-        if (jpeg.length > 0 && jpeg.length <= kZLModMaxEncryptedPhotoBytes) {
-            return jpeg;
+static NSArray<NSString *> *ZLModCollectPhotoURLsFromChat(id chat) {
+    if (!chat) return @[];
+    NSMutableOrderedSet<NSString *> *urls = [NSMutableOrderedSet orderedSet];
+    void (^addUrl)(NSString *) = ^(NSString *u) {
+        if ([u isKindOfClass:[NSString class]] &&
+            ([u hasPrefix:@"https://"] || [u hasPrefix:@"http://"])) {
+            [urls addObject:u];
+        }
+    };
+
+    id rich = ZLModSafeObjectProperty(chat, sel_registerName("richMsgNormal"));
+    if (rich) {
+        for (NSString *sel in @[@"downloadHDPhotoUrl", @"downloadHref", @"href", @"_serverHref",
+                                @"wHref", @"sendingHref", @"downloadThumbUrl", @"thumb",
+                                @"wThumbUrl", @"sendingThumbUrl"]) {
+            addUrl(ZLModSafeStringProperty(rich, NSSelectorFromString(sel)));
         }
     }
+    addUrl(ZLModSafeStringProperty(chat, sel_registerName("getSrcUrl")));
+    addUrl(ZLModSafeStringProperty(chat, sel_registerName("getThumbUrl")));
+    addUrl(ZLModSafeStringProperty(chat, sel_registerName("_smallGifUrl")));
+    addUrl(ZLModSafeStringProperty(chat, sel_registerName("_largeGifUrl")));
+    return [urls array];
+}
+
+static NSData *ZLModValidatedImageFileData(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
+    NSData *raw = [NSData dataWithContentsOfFile:path];
+    if (raw.length < 128) return nil;
+    UIImage *img = [UIImage imageWithData:raw];
+    if (!img) return nil;
+    if (raw.length <= kZLModMaxEncryptedPhotoBytes) return raw;
+    return UIImageJPEGRepresentation(img, 0.82);
+}
+
+static NSData *ZLModExtractPhotoBytesFromChat(id chat, BOOL *outIsFullQuality) {
+    if (outIsFullQuality) *outIsFullQuality = NO;
+    if (!chat) return nil;
+
+    // 1. Full-resolution local file via ChatResourcePath & ChatEntity
+    id resPath = ZLModSafeObjectProperty(chat, sel_registerName("chatResourcePath"));
+    if (resPath) {
+        for (NSString *sel in @[@"absolutePathIfExisted", @"absolutePath", @"absoluteFallbackPath", @"documentPath"]) {
+            NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(resPath, NSSelectorFromString(sel)));
+            if (d) {
+                if (outIsFullQuality) *outIsFullQuality = YES;
+                return d;
+            }
+        }
+    }
+
+    for (NSString *sel in @[@"getResourceFilePath", @"getFileLocalPath", @"_localFilePath", @"_hdLinkLocal"]) {
+        NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(chat, NSSelectorFromString(sel)));
+        if (d) {
+            if (outIsFullQuality) *outIsFullQuality = YES;
+            return d;
+        }
+    }
+
+    // 2. Zalo's ZLImageCache disk/memory cache keyed by remote URLs
+    NSArray<NSString *> *urls = ZLModCollectPhotoURLsFromChat(chat);
+    Class zlImgCacheCls = NSClassFromString(@"ZLImageCache");
+    SEL sharedCacheSel = sel_registerName("sharedImageCache");
+    if (zlImgCacheCls && [zlImgCacheCls respondsToSelector:sharedCacheSel] && urls.count > 0) {
+        @try {
+            id cache = ((id (*)(id, SEL))objc_msgSend)(zlImgCacheCls, sharedCacheSel);
+            SEL diskDataSel = sel_registerName("diskImageDataForURL:");
+            SEL memImgSel = sel_registerName("imageFromCacheForURL:prefix:");
+            for (NSString *u in urls) {
+                NSURL *nsu = [NSURL URLWithString:u];
+                if (cache && [cache respondsToSelector:diskDataSel]) {
+                    for (id arg in (nsu ? @[u, nsu] : @[u])) {
+                        id raw = ((id (*)(id, SEL, id))objc_msgSend)(cache, diskDataSel, arg);
+                        if ([raw isKindOfClass:[NSData class]] && ((NSData *)raw).length > 256 &&
+                            [UIImage imageWithData:(NSData *)raw] != nil) {
+                            NSData *d = (NSData *)raw;
+                            if (d.length <= kZLModMaxEncryptedPhotoBytes) {
+                                if (outIsFullQuality) *outIsFullQuality = (d.length > 16384);
+                                return d;
+                            }
+                        }
+                    }
+                }
+                if (cache && [cache respondsToSelector:memImgSel]) {
+                    for (id arg in (nsu ? @[u, nsu] : @[u])) {
+                        id imgObj = ((id (*)(id, SEL, id, id))objc_msgSend)(cache, memImgSel, arg, nil);
+                        if ([imgObj isKindOfClass:[UIImage class]]) {
+                            NSData *jpeg = UIImageJPEGRepresentation((UIImage *)imgObj, 0.88);
+                            if (jpeg.length > 0 && jpeg.length <= kZLModMaxEncryptedPhotoBytes) {
+                                if (outIsFullQuality) *outIsFullQuality = (jpeg.length > 16384);
+                                return jpeg;
+                            }
+                        }
+                    }
+                }
+            }
+        } @catch (__unused NSException *e) {}
+    }
+
+    // 3. Local thumbnail files via ChatResourcePath & ChatEntity
+    if (resPath) {
+        for (NSString *sel in @[@"thumbAbsolutePath", @"thumbDocumentPath"]) {
+            NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(resPath, NSSelectorFromString(sel)));
+            if (d) return d;
+        }
+    }
+    for (NSString *sel in @[@"getThumbAbsolutePath", @"getPreviewThumb", @"_previewThumb"]) {
+        NSData *d = ZLModValidatedImageFileData(ZLModSafeStringProperty(chat, NSSelectorFromString(sel)));
+        if (d) return d;
+    }
+
+    // 4. Inline Base64 micro-preview on ChatEntity
+    NSString *b64 = ZLModSafeStringProperty(chat, sel_registerName("getPreview64String"));
+    if (b64.length > 32) {
+        NSRange comma = [b64 rangeOfString:@","];
+        NSString *cleanB64 = (comma.location != NSNotFound) ? [b64 substringFromIndex:comma.location + 1] : b64;
+        NSData *decoded = [[NSData alloc] initWithBase64EncodedString:cleanB64
+                                                              options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (decoded.length > 64 && [UIImage imageWithData:decoded] != nil) {
+            return decoded;
+        }
+    }
+
     return nil;
 }
 
@@ -698,9 +1052,7 @@ static NSString *ZLModDescribeMediaTypeFallback(id chatEntity) {
     if (ZLModSafeBoolProperty(chatEntity, sel_registerName("isMessageUndoOrDelete"), NO)) {
         return nil;
     }
-    if (ZLModSafeBoolProperty(chatEntity, sel_registerName("isPhotoType"), NO) ||
-        ZLModSafeBoolProperty(chatEntity, sel_registerName("isMessagePhoto"), NO) ||
-        ZLModSafeBoolProperty(chatEntity, sel_registerName("isPhotoFileType"), NO)) {
+    if (ZLModIsPhotoChatEntity(chatEntity)) {
         return @"[Hình ảnh]";
     }
     if (ZLModSafeBoolProperty(chatEntity, sel_registerName("isStickerMessage"), NO) ||
@@ -758,8 +1110,6 @@ static void ZLModExtractChatEntityFields(id chatEntity,
         cid = ZLModSafeInt64Property(chatEntity, sel_registerName("getClientMsgId"), 0);
     }
 
-    // CRITICAL: Only inspect message properties when outMessage != NULL, and ALWAYS use
-    // ZLModRawChatMessage (original IMP) so hooking -[ChatEntity message] can NEVER recurse.
     if (outMessage) {
         NSString *msg = nil;
         NSString *origRecall = ZLModSafeStringProperty(chatEntity, sel_registerName("_originTextRecallMsg"));
@@ -778,6 +1128,11 @@ static void ZLModExtractChatEntityFields(id chatEntity,
                 NSString *richTitle = ZLModSafeStringProperty(rich, sel_registerName("title"));
                 if (richTitle.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(richTitle)) {
                     msg = richTitle;
+                } else {
+                    NSString *richDesc = ZLModSafeStringProperty(rich, sel_registerName("desc"));
+                    if (richDesc.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(richDesc)) {
+                        msg = richDesc;
+                    }
                 }
             }
         }
@@ -791,8 +1146,7 @@ static void ZLModExtractChatEntityFields(id chatEntity,
     }
 
     if (outSenderName) {
-        NSString *senderName = ZLModSafeStringProperty(chatEntity, sel_registerName("displayname"));
-        *outSenderName = senderName;
+        *outSenderName = ZLModSafeStringProperty(chatEntity, sel_registerName("displayname"));
     }
 
     if (outSenderId) {
@@ -805,26 +1159,16 @@ static void ZLModExtractChatEntityFields(id chatEntity,
 
     if (outThreadId) {
         NSString *tid = ZLModSafeStringProperty(chatEntity, sel_registerName("getThreadId"));
-        if (tid.length == 0) {
-            tid = ZLModSafeStringProperty(chatEntity, sel_registerName("threadId"));
-        }
-        if (tid.length == 0) {
-            tid = ZLModSafeStringProperty(chatEntity, sel_registerName("tuid"));
-        }
-        if (tid.length == 0) {
-            tid = fallbackThreadId;
-        }
+        if (tid.length == 0) tid = ZLModSafeStringProperty(chatEntity, sel_registerName("threadId"));
+        if (tid.length == 0) tid = ZLModSafeStringProperty(chatEntity, sel_registerName("tuid"));
+        if (tid.length == 0) tid = fallbackThreadId;
         *outThreadId = tid;
     }
 
     if (outTimestamp) {
         NSTimeInterval ts = ZLModSafeDoubleProperty(chatEntity, sel_registerName("ts"), 0.0);
-        if (ts <= 0.0) {
-            ts = ZLModSafeDoubleProperty(chatEntity, sel_registerName("time"), 0.0);
-        }
-        if (ts > 100000000000.0) {
-            ts /= 1000.0; // normalize ms to seconds if needed
-        }
+        if (ts <= 0.0) ts = ZLModSafeDoubleProperty(chatEntity, sel_registerName("time"), 0.0);
+        if (ts > 100000000000.0) ts /= 1000.0;
         *outTimestamp = ts;
     }
 
@@ -835,9 +1179,7 @@ static void ZLModExtractChatEntityFields(id chatEntity,
 static void ZLModEnumerateChatEntities(id container, void (^block)(id entity)) {
     if (!container || !block) return;
     if ([container isKindOfClass:[NSArray class]] || [container isKindOfClass:[NSSet class]]) {
-        for (id item in container) {
-            block(item);
-        }
+        for (id item in container) block(item);
         return;
     }
     if ([container isKindOfClass:[NSDictionary class]]) {
@@ -857,7 +1199,6 @@ static void ZLModSnapshotEntities(id container, NSString *fallbackThreadId) {
     if (![[ZLModPreferences shared] boolForKey:kZLModAntiRecall] || !container) return;
     ZLModEnumerateChatEntities(container, ^(id entity) {
         if (!entity) return;
-        // If someone loaded a chat containing already-recalled bubbles, skip caching placeholder text.
         if (ZLModSafeBoolProperty(entity, sel_registerName("isMessageUndoOrDelete"), NO)) return;
 
         int64_t gid = 0, cid = 0;
@@ -866,13 +1207,13 @@ static void ZLModSnapshotEntities(id container, NSString *fallbackThreadId) {
         ZLModExtractChatEntityFields(entity, fallbackThreadId, &gid, &cid, &msg, &sName, &sId, &tid, &ts);
         if (gid <= 0 && cid <= 0) return;
 
-        NSData *photoData = nil;
-        if (ZLModSafeBoolProperty(entity, sel_registerName("isPhotoType"), NO) ||
-            ZLModSafeBoolProperty(entity, sel_registerName("isMessagePhoto"), NO)) {
-            photoData = ZLModExtractCompressedPhotoData(entity);
-        }
+        BOOL isPhoto = ZLModIsPhotoChatEntity(entity);
+        BOOL fullQuality = NO;
+        NSData *photoData = isPhoto ? ZLModExtractPhotoBytesFromChat(entity, &fullQuality) : nil;
+        NSArray<NSString *> *photoURLs = isPhoto ? ZLModCollectPhotoURLsFromChat(entity) : nil;
 
-        if ((msg.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(msg)) || photoData.length > 0) {
+        if ((msg.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(msg)) ||
+            photoData.length > 0 || photoURLs.count > 0) {
             [[ZLModAntiRecallStore shared] cacheLiveSnapshotWithGlobalId:gid
                                                                 clientId:cid
                                                                  message:msg
@@ -880,7 +1221,16 @@ static void ZLModSnapshotEntities(id container, NSString *fallbackThreadId) {
                                                                 senderId:sId
                                                                 threadId:tid
                                                                timestamp:ts
-                                                               imageData:photoData];
+                                                               imageData:photoData
+                                                           isFullQuality:fullQuality
+                                                               imageURLs:photoURLs];
+            if (isPhoto && !fullQuality && photoURLs.count > 0) {
+                [[ZLModAntiRecallStore shared] schedulePhotoFetchForURLs:photoURLs
+                                                                globalId:gid
+                                                                clientId:cid
+                                                              persistNow:NO
+                                                              chatEntity:entity];
+            }
         }
     });
 }
@@ -906,7 +1256,10 @@ static void ZLModCaptureRecalledEntity(id entity,
     ZLModAntiRecallStore *store = [ZLModAntiRecallStore shared];
     ZLModLiveMessageSnapshot *cached = [store liveSnapshotForAccountScope:scope globalId:gid clientId:cid];
 
-    NSData *photoData = entity ? ZLModExtractCompressedPhotoData(entity) : nil;
+    BOOL fullQuality = NO;
+    NSData *photoData = entity ? ZLModExtractPhotoBytesFromChat(entity, &fullQuality) : nil;
+    NSArray<NSString *> *urls = entity ? ZLModCollectPhotoURLsFromChat(entity) : nil;
+
     if (cached) {
         if (cached.message.length > 0 && (msg.length == 0 || ZLModTextLooksLikeRecallPlaceholder(msg))) {
             msg = cached.message;
@@ -915,11 +1268,17 @@ static void ZLModCaptureRecalledEntity(id entity,
         if (sId.length == 0) sId = cached.senderId;
         if (tid.length == 0) tid = cached.threadId;
         if (ts <= 0) ts = cached.timestamp;
-        if (photoData.length == 0) photoData = cached.imageData;
+        if (cached.imageData.length > photoData.length) {
+            photoData = cached.imageData;
+            fullQuality = fullQuality || cached.isFullQualityImage;
+        }
+        if (urls.count == 0 && cached.candidateImageURLs.count > 0) {
+            urls = cached.candidateImageURLs;
+        }
     }
 
     BOOL validMsg = (msg.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(msg));
-    if (validMsg || photoData.length > 0) {
+    if (validMsg || photoData.length > 0 || urls.count > 0) {
         [store saveSnapshotWithGlobalId:gid
                                clientId:cid
                                 message:validMsg ? msg : @"[Hình ảnh]"
@@ -928,13 +1287,260 @@ static void ZLModCaptureRecalledEntity(id entity,
                                threadId:tid
                               timestamp:ts
                               imageData:photoData];
+        if (!fullQuality && urls.count > 0) {
+            [store schedulePhotoFetchForURLs:urls
+                                    globalId:gid
+                                    clientId:cid
+                                  persistNow:YES
+                                  chatEntity:entity];
+        }
     }
 }
 
-#pragma mark - Chat Bubble "Hiện / Ẩn" (In-Place Unhide Recalled Message) feature
+#pragma mark - Fullscreen Zoomable Photo Viewer & Inline Bubble Photo View
 
-static const NSInteger kZLModActionUnhideRecall = 99001;
-static const NSInteger kZLModActionHideRecall   = 99002;
+@interface ZLModPhotoPreviewViewController : UIViewController <UIScrollViewDelegate>
+@property (nonatomic, strong) UIImage *photo;
+@property (nonatomic, copy) NSString *senderName;
+@property (nonatomic, copy) NSString *captionText;
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIImageView *imageView;
+@end
+
+@implementation ZLModPhotoPreviewViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor blackColor];
+
+    CGFloat topSafe = 48.0;
+    CGFloat bottomSafe = 24.0;
+    if (@available(iOS 11.0, *)) {
+        UIWindow *win = ZLModActiveKeyWindow();
+        if (win.safeAreaInsets.top > 0) topSafe = win.safeAreaInsets.top;
+        if (win.safeAreaInsets.bottom > 0) bottomSafe = win.safeAreaInsets.bottom;
+    }
+
+    CGFloat navH = 52.0;
+    CGFloat bottomBarH = 68.0 + bottomSafe;
+    CGFloat contentTop = topSafe + navH;
+    CGFloat contentH = MAX(120.0, self.view.bounds.size.height - contentTop - bottomBarH);
+
+    _scrollView = [[UIScrollView alloc] initWithFrame:CGRectMake(0, contentTop, self.view.bounds.size.width, contentH)];
+    _scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _scrollView.delegate = self;
+    _scrollView.minimumZoomScale = 1.0;
+    _scrollView.maximumZoomScale = 4.0;
+    _scrollView.showsHorizontalScrollIndicator = NO;
+    _scrollView.showsVerticalScrollIndicator = NO;
+    [self.view addSubview:_scrollView];
+
+    _imageView = [[UIImageView alloc] initWithFrame:_scrollView.bounds];
+    _imageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _imageView.contentMode = UIViewContentModeScaleAspectFit;
+    _imageView.image = self.photo;
+    _imageView.userInteractionEnabled = YES;
+    [_scrollView addSubview:_imageView];
+
+    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDoubleTap:)];
+    doubleTap.numberOfTapsRequired = 2;
+    [_imageView addGestureRecognizer:doubleTap];
+
+    // Frosted top bar
+    UIVisualEffectView *topBar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    topBar.frame = CGRectMake(0, 0, self.view.bounds.size.width, contentTop);
+    topBar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
+    [self.view addSubview:topBar];
+
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(64, topSafe, self.view.bounds.size.width - 128, navH)];
+    titleLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    titleLbl.textAlignment = NSTextAlignmentCenter;
+    titleLbl.textColor = [UIColor whiteColor];
+    titleLbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    titleLbl.text = self.senderName.length ? [NSString stringWithFormat:@"Ảnh thu hồi • %@", self.senderName] : @"Ảnh đã thu hồi";
+    [topBar.contentView addSubview:titleLbl];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(self.view.bounds.size.width - 68, topSafe + 6, 56, 40);
+    closeBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [closeBtn setTitle:@"Đóng" forState:UIControlStateNormal];
+    [closeBtn setTintColor:[UIColor whiteColor]];
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    [closeBtn addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
+    [topBar.contentView addSubview:closeBtn];
+
+    if (self.captionText.length > 0 && ![self.captionText isEqualToString:@"[Hình ảnh]"]) {
+        UILabel *capLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, self.view.bounds.size.height - bottomBarH - 54, self.view.bounds.size.width - 32, 46)];
+        capLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+        capLbl.numberOfLines = 2;
+        capLbl.textAlignment = NSTextAlignmentCenter;
+        capLbl.textColor = [UIColor colorWithWhite:0.95 alpha:1.0];
+        capLbl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        capLbl.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
+        capLbl.layer.cornerRadius = 10.0;
+        capLbl.clipsToBounds = YES;
+        capLbl.text = self.captionText;
+        [self.view addSubview:capLbl];
+    }
+
+    // Frosted bottom action bar
+    UIVisualEffectView *bottomBar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    bottomBar.frame = CGRectMake(0, self.view.bounds.size.height - bottomBarH, self.view.bounds.size.width, bottomBarH);
+    bottomBar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+    [self.view addSubview:bottomBar];
+
+    CGFloat btnW = (self.view.bounds.size.width - 48.0) / 3.0;
+    NSArray<NSDictionary *> *specs = @[
+        @{@"title": @" Lưu Ảnh", @"icon": @"square.and.arrow.down", @"sel": @"saveTapped"},
+        @{@"title": @" Sao chép", @"icon": @"doc.on.doc", @"sel": @"copyTapped"},
+        @{@"title": @" Chia sẻ", @"icon": @"square.and.arrow.up", @"sel": @"shareTapped:"},
+    ];
+    for (NSUInteger i = 0; i < specs.count; i++) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.frame = CGRectMake(16.0 + i * (btnW + 8.0), 12.0, btnW, 44.0);
+        btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        btn.layer.cornerRadius = 12.0;
+        [btn setTitle:specs[i][@"title"] forState:UIControlStateNormal];
+        [btn setImage:[UIImage systemImageNamed:specs[i][@"icon"]] forState:UIControlStateNormal];
+        [btn setTintColor:[UIColor whiteColor]];
+        btn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        [btn addTarget:self action:NSSelectorFromString(specs[i][@"sel"]) forControlEvents:UIControlEventTouchUpInside];
+        [bottomBar.contentView addSubview:btn];
+    }
+}
+
+- (UIView *)viewForZoomingInScrollView:(__unused UIScrollView *)scrollView {
+    return self.imageView;
+}
+
+- (void)handleDoubleTap:(UITapGestureRecognizer *)gr {
+    if (self.scrollView.zoomScale > 1.05) {
+        [self.scrollView setZoomScale:1.0 animated:YES];
+    } else {
+        CGPoint pt = [gr locationInView:self.imageView];
+        CGRect zoomRect = CGRectMake(pt.x - 60, pt.y - 60, 120, 120);
+        [self.scrollView zoomToRect:zoomRect animated:YES];
+    }
+}
+
+- (void)closeTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)saveTapped {
+    if (self.photo) {
+        ZLModSaveImageToPhotoLibrary(self.photo);
+    }
+}
+
+- (void)copyTapped {
+    if (self.photo) {
+        [UIPasteboard generalPasteboard].image = self.photo;
+        ZLModShowToast(@"Đã sao chép ảnh vào bộ nhớ tạm");
+    }
+}
+
+- (void)shareTapped:(UIButton *)sender {
+    if (!self.photo) return;
+    UIActivityViewController *avc = [[UIActivityViewController alloc] initWithActivityItems:@[self.photo]
+                                                                      applicationActivities:nil];
+    if (avc.popoverPresentationController) {
+        avc.popoverPresentationController.sourceView = sender;
+        avc.popoverPresentationController.sourceRect = sender.bounds;
+    }
+    [self presentViewController:avc animated:YES completion:nil];
+}
+
+@end
+
+void ZLModPresentPhotoViewer(UIImage *photo,
+                             NSString *senderName,
+                             NSString *captionText,
+                             UIViewController *presenter) {
+    if (!photo) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *host = presenter ?: ZLModTopPresenterViewController();
+        if (!host) return;
+        ZLModPhotoPreviewViewController *pvc = [[ZLModPhotoPreviewViewController alloc] init];
+        pvc.photo = photo;
+        pvc.senderName = senderName;
+        pvc.captionText = captionText;
+        pvc.modalPresentationStyle = UIModalPresentationFullScreen;
+        [host presentViewController:pvc animated:YES completion:nil];
+    });
+}
+
+@interface ZLModInlinePhotoOverlayView : UIView
+@property (nonatomic, strong) UIImageView *imageView;
+@property (nonatomic, strong) UIVisualEffectView *badgeView;
+@property (nonatomic, strong) UILabel *badgeLabel;
+@property (nonatomic, copy) NSString *senderName;
+@property (nonatomic, copy) NSString *captionText;
+@end
+
+@implementation ZLModInlinePhotoOverlayView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.tag = kZLModInlinePhotoOverlayTag;
+        self.clipsToBounds = YES;
+        self.layer.cornerRadius = 12.0;
+        if (@available(iOS 13.0, *)) {
+            self.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.12].CGColor;
+
+        _imageView = [[UIImageView alloc] initWithFrame:self.bounds];
+        _imageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _imageView.contentMode = UIViewContentModeScaleAspectFill;
+        _imageView.clipsToBounds = YES;
+        [self addSubview:_imageView];
+
+        _badgeView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+        _badgeView.layer.cornerRadius = 10.0;
+        _badgeView.clipsToBounds = YES;
+        _badgeView.userInteractionEnabled = NO;
+        [self addSubview:_badgeView];
+
+        _badgeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _badgeLabel.text = @"Chạm để xem / lưu";
+        _badgeLabel.textColor = [UIColor whiteColor];
+        _badgeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _badgeLabel.textAlignment = NSTextAlignmentCenter;
+        [_badgeView.contentView addSubview:_badgeLabel];
+
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(photoTapped)];
+        tap.cancelsTouchesInView = NO;
+        [self addGestureRecognizer:tap];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat bw = 112.0;
+    CGFloat bh = 22.0;
+    _badgeView.frame = CGRectMake(MAX(6.0, self.bounds.size.width - bw - 6.0),
+                                  MAX(6.0, self.bounds.size.height - bh - 6.0),
+                                  bw, bh);
+    _badgeLabel.frame = _badgeView.bounds;
+}
+
+- (void)photoTapped {
+    if (self.imageView.image) {
+        ZLModPresentPhotoViewer(self.imageView.image, self.senderName, self.captionText, nil);
+    }
+}
+
+@end
+
+#pragma mark - Chat Bubble "Hiện / Ẩn / Lưu ảnh" In-Place Feature
+
+static const NSInteger kZLModActionUnhideRecall     = 99001;
+static const NSInteger kZLModActionHideRecall       = 99002;
+static const NSInteger kZLModActionSaveRecalledPhoto = 99003;
 
 static os_unfair_lock gUnhiddenLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableSet<NSString *> *gUnhiddenMessageKeys = nil;
@@ -987,34 +1593,48 @@ static void ZLModSetMessageUnhidden(NSString *accountScope, NSString *threadId, 
 static UIImage *ZLModExtractPhotoFromChat(id chat, int64_t gid, int64_t cid) {
     UIImage *stored = [[ZLModAntiRecallStore shared] recalledImageForGlobalId:gid clientId:cid];
     if (stored) return stored;
-    return ZLModExtractDirectPhotoFromChat(chat);
+    NSData *direct = ZLModExtractPhotoBytesFromChat(chat, NULL);
+    return direct.length > 0 ? [UIImage imageWithData:direct] : nil;
 }
 
 static NSString *ZLModResolveRecalledText(id chat, int64_t gid, int64_t cid) {
     NSString *scope = ZLModCurrentAccountScope();
     ZLModAntiRecallStore *store = [ZLModAntiRecallStore shared];
 
-    // 1. Persistent decrypted store
     NSString *decrypted = [store recalledTextForGlobalId:gid clientId:cid];
     if (decrypted.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(decrypted)) {
         return decrypted;
     }
 
-    // 2. Live snapshot
     ZLModLiveMessageSnapshot *snap = [store liveSnapshotForAccountScope:scope globalId:gid clientId:cid];
     if (snap.message.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(snap.message)) {
         return snap.message;
     }
 
-    // 3. ChatEntity pre-recall ivar (_originTextRecallMsg)
     if (chat) {
         NSString *origRecall = ZLModSafeStringProperty(chat, sel_registerName("_originTextRecallMsg"));
         if (origRecall.length > 0 && !ZLModTextLooksLikeRecallPlaceholder(origRecall)) {
             return origRecall;
         }
     }
-
     return nil;
+}
+
+static NSString *ZLModBubbleDisplayTextForUnhidden(id chat, int64_t gid, int64_t cid) {
+    NSString *rawText = ZLModResolveRecalledText(chat, gid, cid);
+    UIImage *photo = ZLModExtractPhotoFromChat(chat, gid, cid);
+    if (!photo) {
+        return rawText;
+    }
+    // Size the MessageTableItem bubble natively via non-breaking spacer lines so MenuButton
+    // expands cleanly around ZLModInlinePhotoOverlayView (~205pt wide x ~210pt tall + timestamp).
+    NSString *widthBar = @"\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0";
+    NSString *spacer = [NSString stringWithFormat:@"%@\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0\n\u00A0", widthBar];
+    BOOL hasRealCaption = (rawText.length > 0 && ![rawText isEqualToString:@"[Hình ảnh]"]);
+    if (hasRealCaption) {
+        return [NSString stringWithFormat:@"%@\n%@", spacer, rawText];
+    }
+    return spacer;
 }
 
 static UILabel *ZLModFindRecallLabel(UIView *view, BOOL isUnhiding) {
@@ -1078,6 +1698,50 @@ static UIView *ZLModFindContainingCellOrRoot(UIView *view) {
         p = p.superview;
     }
     return root;
+}
+
+static void ZLModSyncInlinePhotoOnMenuButton(UIView *menuBtnView, id chat) {
+    if (![menuBtnView isKindOfClass:[UIView class]]) return;
+    ZLModInlinePhotoOverlayView *existing = (ZLModInlinePhotoOverlayView *)[menuBtnView viewWithTag:kZLModInlinePhotoOverlayTag];
+
+    if (!chat || ![[ZLModPreferences shared] boolForKey:kZLModAntiRecall]) {
+        [existing removeFromSuperview];
+        return;
+    }
+
+    int64_t gid = 0, cid = 0;
+    NSString *sName = nil, *tid = nil;
+    ZLModExtractChatEntityFields(chat, nil, &gid, &cid, NULL, &sName, NULL, &tid, NULL);
+    NSString *scope = ZLModCurrentAccountScope();
+    if (!ZLModIsMessageUnhidden(scope, tid, gid, cid)) {
+        [existing removeFromSuperview];
+        return;
+    }
+
+    UIImage *photo = ZLModExtractPhotoFromChat(chat, gid, cid);
+    if (!photo) {
+        [existing removeFromSuperview];
+        return;
+    }
+
+    NSString *rawCaption = ZLModResolveRecalledText(chat, gid, cid);
+    BOOL hasCaption = (rawCaption.length > 0 && ![rawCaption isEqualToString:@"[Hình ảnh]"]);
+    CGFloat pad = 8.0;
+    CGFloat bottomReserved = hasCaption ? 52.0 : 28.0; // leave room for caption & timestamp
+    CGFloat w = MAX(120.0, menuBtnView.bounds.size.width - pad * 2.0);
+    CGFloat h = MAX(120.0, menuBtnView.bounds.size.height - pad - bottomReserved);
+    CGRect frame = CGRectMake(pad, pad, w, h);
+
+    if (![existing isKindOfClass:[ZLModInlinePhotoOverlayView class]]) {
+        [existing removeFromSuperview];
+        existing = [[ZLModInlinePhotoOverlayView alloc] initWithFrame:frame];
+        [menuBtnView addSubview:existing];
+    } else {
+        existing.frame = frame;
+    }
+    existing.imageView.image = photo;
+    existing.senderName = sName;
+    existing.captionText = hasCaption ? rawCaption : nil;
 }
 
 static void ZLModApplyRecallTextInPlace(UIView *menuButton, NSString *text, BOOL isUnhiding) {
@@ -1145,6 +1809,11 @@ static void ZLModRebuildTalkTableItemAndReloadCell(id menuButton, id chat, NSStr
                 ((void (*)(id, SEL))objc_msgSend)(chat, reloadSel);
             }
         }
+        if ([menuButton isKindOfClass:[UIView class]]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ZLModSyncInlinePhotoOnMenuButton((UIView *)menuButton, chat);
+            });
+        }
     } @catch (__unused NSException *e) {}
 }
 
@@ -1194,104 +1863,6 @@ static id ZLModMakeRecallMenuItem(id template, NSString *title, NSString *symbol
     return vm;
 }
 
-@interface ZLModPhotoPreviewViewController : UIViewController
-@property (nonatomic, strong) UIImage *photo;
-@property (nonatomic, copy) NSString *senderName;
-@end
-
-@implementation ZLModPhotoPreviewViewController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [UIColor blackColor];
-
-    CGFloat navH = 56.0;
-    CGFloat topSafe = 44.0;
-    if (@available(iOS 11.0, *)) {
-        topSafe = self.view.safeAreaInsets.top > 0 ? self.view.safeAreaInsets.top : 44.0;
-    }
-
-    UINavigationBar *navBar = [[UINavigationBar alloc] initWithFrame:CGRectMake(0, topSafe, self.view.bounds.size.width, navH)];
-    navBar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
-    navBar.barStyle = UIBarStyleBlack;
-    navBar.translucent = YES;
-
-    NSString *navTitle = self.senderName.length ? [NSString stringWithFormat:@"Ảnh từ %@", self.senderName] : @"Ảnh đã thu hồi";
-    UINavigationItem *navItem = [[UINavigationItem alloc] initWithTitle:navTitle];
-    UIBarButtonItem *closeBtn = [[UIBarButtonItem alloc] initWithTitle:@"Đóng" style:UIBarButtonItemStyleDone target:self action:@selector(closeTapped)];
-    closeBtn.tintColor = [UIColor whiteColor];
-    navItem.rightBarButtonItem = closeBtn;
-    [navBar pushNavigationItem:navItem animated:NO];
-    [self.view addSubview:navBar];
-
-    CGFloat bottomBarH = 70.0;
-    CGFloat bottomSafe = 20.0;
-    if (@available(iOS 11.0, *)) {
-        bottomSafe = self.view.safeAreaInsets.bottom > 0 ? self.view.safeAreaInsets.bottom : 20.0;
-    }
-    CGFloat totalBottomH = bottomBarH + bottomSafe;
-    CGFloat imgTop = topSafe + navH;
-    CGFloat imgH = self.view.bounds.size.height - imgTop - totalBottomH;
-
-    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, imgTop, self.view.bounds.size.width, imgH)];
-    iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    iv.contentMode = UIViewContentModeScaleAspectFit;
-    iv.image = self.photo;
-    iv.userInteractionEnabled = YES;
-    [self.view addSubview:iv];
-
-    UIView *bottomBar = [[UIView alloc] initWithFrame:CGRectMake(0, self.view.bounds.size.height - totalBottomH, self.view.bounds.size.width, totalBottomH)];
-    bottomBar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
-    bottomBar.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.8];
-    [self.view addSubview:bottomBar];
-
-    UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    saveBtn.frame = CGRectMake(20, 10, 140, 44);
-    [saveBtn setTitle:@" Lưu vào Ảnh" forState:UIControlStateNormal];
-    [saveBtn setImage:[UIImage systemImageNamed:@"square.and.arrow.down"] forState:UIControlStateNormal];
-    [saveBtn setTintColor:[UIColor whiteColor]];
-    saveBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    [saveBtn addTarget:self action:@selector(saveTapped) forControlEvents:UIControlEventTouchUpInside];
-    [bottomBar addSubview:saveBtn];
-
-    UIButton *copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    copyBtn.frame = CGRectMake(self.view.bounds.size.width - 160, 10, 140, 44);
-    copyBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-    copyBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    [copyBtn setTitle:@" Sao chép ảnh" forState:UIControlStateNormal];
-    [copyBtn setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
-    [copyBtn setTintColor:[UIColor whiteColor]];
-    [copyBtn addTarget:self action:@selector(copyTapped) forControlEvents:UIControlEventTouchUpInside];
-    [bottomBar addSubview:copyBtn];
-}
-
-- (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
-
-- (void)saveTapped {
-    if (self.photo) {
-        UIImageWriteToSavedPhotosAlbum(self.photo, self, @selector(image:didFinishSavingWithError:contextInfo:), nil);
-    }
-}
-
-- (void)image:(__unused UIImage *)image didFinishSavingWithError:(NSError *)error contextInfo:(__unused void *)contextInfo {
-    if (error) {
-        ZLModShowToast(@"Lỗi khi lưu ảnh vào Thư viện");
-    } else {
-        ZLModShowToast(@"Đã lưu ảnh vào Thư viện Ảnh");
-    }
-}
-
-- (void)copyTapped {
-    if (self.photo) {
-        [UIPasteboard generalPasteboard].image = self.photo;
-        ZLModShowToast(@"Đã sao chép ảnh vào bộ nhớ tạm");
-    }
-}
-
-@end
-
 static BOOL ZLModIsChatRecalled(id chat, id item) {
     if (chat) {
         if (ZLModSafeBoolProperty(chat, sel_registerName("isMessageUndoOrDelete"), NO)) {
@@ -1314,11 +1885,23 @@ static BOOL ZLModIsChatRecalled(id chat, id item) {
     if (chat) {
         int64_t gid = 0, cid = 0;
         ZLModExtractChatEntityFields(chat, nil, &gid, &cid, NULL, NULL, NULL, NULL, NULL);
-        if ([[ZLModAntiRecallStore shared] recalledTextForGlobalId:gid clientId:cid].length > 0) {
+        if ([[ZLModAntiRecallStore shared] recalledTextForGlobalId:gid clientId:cid].length > 0 ||
+            [[ZLModAntiRecallStore shared] recalledImageForGlobalId:gid clientId:cid] != nil) {
             return YES;
         }
     }
     return NO;
+}
+
+static void ZLModDismissContextMenu(id menuButton, id menuView) {
+    SEL dismissSel = sel_registerName("contextMenuViewWillDismiss:");
+    if (menuButton && [menuButton respondsToSelector:dismissSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(menuButton, dismissSel, menuView);
+    }
+    SEL removeMenuSel = sel_registerName("dismiss");
+    if (menuView && [menuView respondsToSelector:removeMenuSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(menuView, removeMenuSel);
+    }
 }
 
 void ZLModAntiRecallInstall(void) {
@@ -1436,9 +2019,7 @@ void ZLModAntiRecallInstall(void) {
         }
     }
 
-    // 2b. UndoChatProcessor & ChatUIManager — Zalo's authoritative recall ("Undo") pipeline.
-    // +[UndoChatProcessor updateUndoMessageContent:] runs BEFORE Zalo overwrites chat.mediatype
-    // and chat.message with "Tin nhắn đã được thu hồi".
+    // 2b. UndoChatProcessor & ChatUIManager — capture text & local photo BEFORE Zalo overwrites/deletes them.
     Class undoProcCls = NSClassFromString(@"UndoChatProcessor");
     if (undoProcCls) {
         SEL updateContentSel = sel_registerName("updateUndoMessageContent:");
@@ -1503,9 +2084,23 @@ void ZLModAntiRecallInstall(void) {
         }
     }
 
-    // 3. ChatEntity preview & non-recursive message hooks
+    // 3. ChatEntity resource-cleanup interception, preview & non-recursive message hooks
     Class chatEntityCls = gChatEntityClass;
     if (chatEntityCls) {
+        // Intercept BEFORE Zalo removes chatResourcePath.absolutePath / thumbAbsolutePath from disk!
+        SEL cleanResSel = sel_registerName("cleanResourceForDeletedChatEntity");
+        if (ZLModClassHasInstanceMethod(chatEntityCls, cleanResSel)) {
+            IMP orig = class_getMethodImplementation(chatEntityCls, cleanResSel);
+            if (ZLModReplaceMethod(chatEntityCls, cleanResSel, 0, "v", ^(id selfObj) {
+                if ([[ZLModPreferences shared] boolForKey:kZLModAntiRecall] && selfObj) {
+                    ZLModCaptureRecalledEntity(selfObj, 0, 0, nil);
+                }
+                if (orig) ((void (*)(id, SEL))orig)(selfObj, cleanResSel);
+            })) {
+                installed++;
+            }
+        }
+
         SEL previewSel = sel_registerName("_getRecalledMsgPreviewFromSource:");
         if (ZLModClassHasInstanceMethod(chatEntityCls, previewSel)) {
             IMP orig = class_getMethodImplementation(chatEntityCls, previewSel);
@@ -1549,7 +2144,7 @@ void ZLModAntiRecallInstall(void) {
                     if (gid > 0 || cid > 0) {
                         NSString *scope = ZLModCurrentAccountScope();
                         if (ZLModIsMessageUnhidden(scope, tid, gid, cid)) {
-                            NSString *unhidden = ZLModResolveRecalledText(selfObj, gid, cid);
+                            NSString *unhidden = ZLModBubbleDisplayTextForUnhidden(selfObj, gid, cid);
                             if (unhidden.length > 0) return unhidden;
                         }
                     }
@@ -1566,8 +2161,7 @@ void ZLModAntiRecallInstall(void) {
         }
     }
 
-    // 3c. MessageTableItem & TalkTableItem hooks so unhidden recalled bubbles render with
-    // exact pre-recall text and normal primary text color inside BaseChatTVC.
+    // 3c. MessageTableItem, TalkTableItem & ALChatTableItemCell hooks for inline text & photo bubbles
     Class msgTableItemCls = NSClassFromString(@"MessageTableItem");
     if (msgTableItemCls) {
         SEL dispMsgSel = sel_registerName("displayMessageForChatEntity:");
@@ -1584,7 +2178,7 @@ void ZLModAntiRecallInstall(void) {
                 if (gid > 0 || cid > 0) {
                     NSString *scope = ZLModCurrentAccountScope();
                     if (ZLModIsMessageUnhidden(scope, tid, gid, cid)) {
-                        NSString *unhidden = ZLModResolveRecalledText(chatEntity, gid, cid);
+                        NSString *unhidden = ZLModBubbleDisplayTextForUnhidden(chatEntity, gid, cid);
                         if (unhidden.length > 0) return unhidden;
                     }
                 }
@@ -1635,7 +2229,41 @@ void ZLModAntiRecallInstall(void) {
         }
     }
 
-    // 4. MenuButton hooks for Chat Bubble "Hiện / Ẩn" in-place feature
+    Class alCellCls = NSClassFromString(@"ALChatTableItemCell");
+    if (alCellCls) {
+        SEL dispCellSel = sel_registerName("displayTalkTableItem:shouldRetryDownload:");
+        if (ZLModClassHasInstanceMethod(alCellCls, dispCellSel)) {
+            IMP orig = class_getMethodImplementation(alCellCls, dispCellSel);
+            if (ZLModReplaceMethod(alCellCls, dispCellSel, 2, "v", ^(id selfObj, id talkItem, BOOL retry) {
+                if (orig) ((void (*)(id, SEL, id, BOOL))orig)(selfObj, dispCellSel, talkItem, retry);
+                @try {
+                    UIView *menuBtn = (UIView *)ZLModSafeObjectProperty(selfObj, sel_registerName("menuButton"));
+                    id chat = talkItem ? ZLModSafeObjectProperty(talkItem, sel_registerName("chatEntity")) : nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        ZLModSyncInlinePhotoOnMenuButton(menuBtn, chat);
+                    });
+                } @catch (__unused NSException *e) {}
+            })) {
+                installed++;
+            }
+        }
+
+        SEL prepSel = sel_registerName("prepareForReuse");
+        if (ZLModClassHasInstanceMethod(alCellCls, prepSel)) {
+            IMP orig = class_getMethodImplementation(alCellCls, prepSel);
+            if (ZLModReplaceMethod(alCellCls, prepSel, 0, "v", ^(id selfObj) {
+                @try {
+                    UIView *menuBtn = (UIView *)ZLModSafeObjectProperty(selfObj, sel_registerName("menuButton"));
+                    [[menuBtn viewWithTag:kZLModInlinePhotoOverlayTag] removeFromSuperview];
+                } @catch (__unused NSException *e) {}
+                if (orig) ((void (*)(id, SEL))orig)(selfObj, prepSel);
+            })) {
+                installed++;
+            }
+        }
+    }
+
+    // 4. MenuButton context menu ("Hiện" / "Lưu ảnh" / "Ẩn")
     Class menuBtnCls = NSClassFromString(@"MenuButton");
     if (menuBtnCls) {
         SEL showMenuSel = sel_registerName("showContextMenuViewWithMenuItemArray:hasReaction:");
@@ -1667,18 +2295,30 @@ void ZLModAntiRecallInstall(void) {
 
                                 NSIndexSet *existing = [mutableItems indexesOfObjectsPassingTest:^BOOL(id obj, __unused NSUInteger idx, __unused BOOL *stop) {
                                     NSInteger mt = (NSInteger)ZLModSafeInt64Property(obj, sel_registerName("menuType"), 0);
-                                    return (mt == kZLModActionUnhideRecall || mt == kZLModActionHideRecall);
+                                    return (mt == kZLModActionUnhideRecall ||
+                                            mt == kZLModActionHideRecall ||
+                                            mt == kZLModActionSaveRecalledPhoto);
                                 }];
                                 if (existing.count > 0) {
                                     [mutableItems removeObjectsAtIndexes:existing];
                                 }
 
                                 id template = mutableItems.firstObject;
-                                id menuItem = isUnhidden
-                                    ? ZLModMakeRecallMenuItem(template, @"Ẩn", @"eye.slash", kZLModActionHideRecall)
-                                    : ZLModMakeRecallMenuItem(template, @"Hiện", @"eye", kZLModActionUnhideRecall);
-                                if (menuItem) {
-                                    [mutableItems insertObject:menuItem atIndex:0];
+                                UIImage *photo = ZLModExtractPhotoFromChat(chat, gid, cid);
+                                if (isUnhidden) {
+                                    id hideItem = ZLModMakeRecallMenuItem(template, @"Ẩn", @"eye.slash", kZLModActionHideRecall);
+                                    if (hideItem) [mutableItems insertObject:hideItem atIndex:0];
+                                    if (photo) {
+                                        id saveItem = ZLModMakeRecallMenuItem(template, @"Lưu ảnh", @"square.and.arrow.down", kZLModActionSaveRecalledPhoto);
+                                        if (saveItem) [mutableItems insertObject:saveItem atIndex:0];
+                                    }
+                                } else {
+                                    id showItem = ZLModMakeRecallMenuItem(template, @"Hiện", @"eye", kZLModActionUnhideRecall);
+                                    if (showItem) [mutableItems insertObject:showItem atIndex:0];
+                                    if (photo) {
+                                        id saveItem = ZLModMakeRecallMenuItem(template, @"Lưu ảnh", @"square.and.arrow.down", kZLModActionSaveRecalledPhoto);
+                                        if (saveItem) [mutableItems insertObject:saveItem atIndex:1];
+                                    }
                                 }
                                 finalArray = mutableItems;
                             }
@@ -1698,12 +2338,26 @@ void ZLModAntiRecallInstall(void) {
         if (ZLModClassHasInstanceMethod(menuBtnCls, tapSel)) {
             IMP orig = class_getMethodImplementation(menuBtnCls, tapSel);
             if (ZLModReplaceMethod(menuBtnCls, tapSel, 2, "v", ^(id selfObj, id menuView, NSInteger itemType) {
+                if (itemType == kZLModActionSaveRecalledPhoto) {
+                    id item = ZLModSafeObjectProperty(selfObj, sel_registerName("item"));
+                    id chat = ZLModSafeObjectProperty(selfObj, sel_registerName("chatEntity"));
+                    if (!chat && item) chat = ZLModSafeObjectProperty(item, sel_registerName("chatEntity"));
+                    int64_t gid = 0, cid = 0;
+                    if (chat) ZLModExtractChatEntityFields(chat, nil, &gid, &cid, NULL, NULL, NULL, NULL, NULL);
+                    UIImage *photo = ZLModExtractPhotoFromChat(chat, gid, cid);
+                    ZLModDismissContextMenu(selfObj, menuView);
+                    if (photo) {
+                        ZLModSaveImageToPhotoLibrary(photo);
+                    } else {
+                        ZLModShowToast(@"Không tìm thấy dữ liệu ảnh thu hồi");
+                    }
+                    return;
+                }
+
                 if (itemType == kZLModActionUnhideRecall) {
                     id item = ZLModSafeObjectProperty(selfObj, sel_registerName("item"));
                     id chat = ZLModSafeObjectProperty(selfObj, sel_registerName("chatEntity"));
-                    if (!chat && item) {
-                        chat = ZLModSafeObjectProperty(item, sel_registerName("chatEntity"));
-                    }
+                    if (!chat && item) chat = ZLModSafeObjectProperty(item, sel_registerName("chatEntity"));
 
                     int64_t gid = 0, cid = 0;
                     NSString *sName = nil, *tid = nil;
@@ -1713,15 +2367,7 @@ void ZLModAntiRecallInstall(void) {
 
                     NSString *decrypted = ZLModResolveRecalledText(chat, gid, cid);
                     UIImage *photo = ZLModExtractPhotoFromChat(chat, gid, cid);
-
-                    SEL dismissSel = sel_registerName("contextMenuViewWillDismiss:");
-                    if ([selfObj respondsToSelector:dismissSel]) {
-                        ((void (*)(id, SEL, id))objc_msgSend)(selfObj, dismissSel, menuView);
-                    }
-                    SEL removeMenuSel = sel_registerName("dismiss");
-                    if (menuView && [menuView respondsToSelector:removeMenuSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(menuView, removeMenuSel);
-                    }
+                    ZLModDismissContextMenu(selfObj, menuView);
 
                     if (decrypted.length == 0 && !photo) {
                         ZLModShowToast(@"Tin nhắn đã thu hồi trước khi bật Chống thu hồi");
@@ -1729,36 +2375,21 @@ void ZLModAntiRecallInstall(void) {
                     }
 
                     NSString *scope = ZLModCurrentAccountScope();
-                    NSString *displayText = decrypted.length > 0 ? decrypted : @"[Hình ảnh đã thu hồi]";
                     ZLModSetMessageUnhidden(scope, tid, gid, cid, YES);
 
-                    ZLModApplyRecallTextInPlace((UIView *)selfObj, displayText, YES);
-                    ZLModRebuildTalkTableItemAndReloadCell(selfObj, chat, displayText);
+                    NSString *bubbleText = ZLModBubbleDisplayTextForUnhidden(chat, gid, cid);
+                    if (bubbleText.length == 0) bubbleText = decrypted ?: @"[Hình ảnh]";
 
-                    if (photo) {
-                        NSString *senderTitle = sName.length > 0 ? sName : nil;
-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                            UIViewController *top = ZLModTopPresenterViewController();
-                            if (top) {
-                                ZLModPhotoPreviewViewController *pvc = [[ZLModPhotoPreviewViewController alloc] init];
-                                pvc.photo = photo;
-                                pvc.senderName = senderTitle;
-                                pvc.modalPresentationStyle = UIModalPresentationFullScreen;
-                                [top presentViewController:pvc animated:YES completion:nil];
-                            }
-                        });
-                    }
-
-                    ZLModShowToast(@"Đã hiện tin nhắn");
+                    ZLModApplyRecallTextInPlace((UIView *)selfObj, bubbleText, YES);
+                    ZLModRebuildTalkTableItemAndReloadCell(selfObj, chat, bubbleText);
+                    ZLModShowToast(photo ? @"Đã hiện ảnh (chạm vào ảnh để phóng to / lưu)" : @"Đã hiện tin nhắn");
                     return;
                 }
 
                 if (itemType == kZLModActionHideRecall) {
                     id item = ZLModSafeObjectProperty(selfObj, sel_registerName("item"));
                     id chat = ZLModSafeObjectProperty(selfObj, sel_registerName("chatEntity"));
-                    if (!chat && item) {
-                        chat = ZLModSafeObjectProperty(item, sel_registerName("chatEntity"));
-                    }
+                    if (!chat && item) chat = ZLModSafeObjectProperty(item, sel_registerName("chatEntity"));
 
                     int64_t gid = 0, cid = 0;
                     NSString *tid = nil;
@@ -1768,18 +2399,14 @@ void ZLModAntiRecallInstall(void) {
                     NSString *scope = ZLModCurrentAccountScope();
                     ZLModSetMessageUnhidden(scope, tid, gid, cid, NO);
 
+                    if ([selfObj isKindOfClass:[UIView class]]) {
+                        [[(UIView *)selfObj viewWithTag:kZLModInlinePhotoOverlayTag] removeFromSuperview];
+                    }
+
                     NSString *placeholder = @"Tin nhắn đã được thu hồi";
                     ZLModApplyRecallTextInPlace((UIView *)selfObj, placeholder, NO);
                     ZLModRebuildTalkTableItemAndReloadCell(selfObj, chat, placeholder);
-
-                    SEL dismissSel = sel_registerName("contextMenuViewWillDismiss:");
-                    if ([selfObj respondsToSelector:dismissSel]) {
-                        ((void (*)(id, SEL, id))objc_msgSend)(selfObj, dismissSel, menuView);
-                    }
-                    SEL removeMenuSel = sel_registerName("dismiss");
-                    if (menuView && [menuView respondsToSelector:removeMenuSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(menuView, removeMenuSel);
-                    }
+                    ZLModDismissContextMenu(selfObj, menuView);
                     ZLModShowToast(@"Đã ẩn tin nhắn");
                     return;
                 }

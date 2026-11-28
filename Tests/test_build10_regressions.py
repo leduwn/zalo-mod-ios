@@ -89,7 +89,28 @@ class Build10RegressionTests(unittest.TestCase):
         layout_body = layout_match.group(1)
         self.assertNotIn("setStandardAppearance", layout_body)
         self.assertNotIn("standardAppearance =", layout_body)
-        self.assertIn("ZLModGlassSyncGeometryOnly()", layout_body)
+        self.assertIn("ZLModGlassSyncGeometryOnly(NO)", layout_body)
+        self.assertIn("selectionLensView", glass)
+        self.assertIn("specularRimGradient", glass)
+        self.assertIn("tabBar:didSelectItem:", glass)
+
+    def test_recalled_photo_vault_and_inline_bubble_hooks(self):
+        anti = (SOURCES / "ZLModAntiRecall.m").read_text(encoding="utf-8")
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        packager = (ROOT / "Packaging" / "package_ipa.py").read_text(encoding="utf-8")
+        self.assertIn("-framework Photos", makefile)
+        self.assertIn("NSPhotoLibraryAddUsageDescription", packager)
+        for symbol in (
+            "ZLModAntiRecallMedia",
+            "cleanResourceForDeletedChatEntity",
+            "chatResourcePath",
+            "ZLImageCache",
+            "schedulePhotoFetchForURLs:",
+            "ZLModInlinePhotoOverlayView",
+            "displayTalkTableItem:shouldRetryDownload:",
+            "PHPhotoLibrary",
+        ):
+            self.assertIn(symbol, anti, f"missing expected photo-recall symbol {symbol}")
 
     def test_all_anchors_exist_in_local_zalo_binary_if_present(self):
         if not BINARY.is_file():

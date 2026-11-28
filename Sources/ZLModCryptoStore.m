@@ -295,8 +295,8 @@ static NSData *ZLModDeriveSubkey(NSData *masterKey, const char *label) {
     return [self ensureKeys];
 }
 
-- (NSData *)encryptString:(NSString *)plainText metadata:(NSData *)metadata {
-    if (!plainText || plainText.length == 0) return nil;
+- (NSData *)encryptData:(NSData *)plainData metadata:(NSData *)metadata {
+    if (![plainData isKindOfClass:[NSData class]] || plainData.length == 0) return nil;
     if (![self ensureKeys]) return nil;
 
     os_unfair_lock_lock(&_lock);
@@ -304,9 +304,6 @@ static NSData *ZLModDeriveSubkey(NSData *masterKey, const char *label) {
     NSData *macKey = _macKey;
     os_unfair_lock_unlock(&_lock);
     if (!encKey || !macKey) return nil;
-
-    NSData *plainData = [plainText dataUsingEncoding:NSUTF8StringEncoding];
-    if (!plainData || plainData.length == 0) return nil;
 
     NSMutableData *iv = [NSMutableData dataWithLength:kCCBlockSizeAES128];
     if (CCRandomGenerateBytes(iv.mutableBytes, iv.length) != kCCSuccess) {
@@ -351,7 +348,7 @@ static NSData *ZLModDeriveSubkey(NSData *masterKey, const char *label) {
     return [package copy];
 }
 
-- (NSString *)decryptData:(NSData *)packageData metadata:(NSData *)metadata {
+- (NSData *)decryptRawData:(NSData *)packageData metadata:(NSData *)metadata {
     if (![packageData isKindOfClass:[NSData class]]) return nil;
     if (![self ensureKeys]) return nil;
 
@@ -406,9 +403,22 @@ static NSData *ZLModDeriveSubkey(NSData *masterKey, const char *label) {
         return nil;
     }
     plain.length = decLen;
-    NSString *result = [[NSString alloc] initWithData:plain encoding:NSUTF8StringEncoding];
+    NSData *out = [plain copy];
     ZLModZeroMemory(plain.mutableBytes, plain.length);
-    return result;
+    return out;
+}
+
+- (NSData *)encryptString:(NSString *)plainText metadata:(NSData *)metadata {
+    if (!plainText || plainText.length == 0) return nil;
+    NSData *plainData = [plainText dataUsingEncoding:NSUTF8StringEncoding];
+    if (!plainData || plainData.length == 0) return nil;
+    return [self encryptData:plainData metadata:metadata];
+}
+
+- (NSString *)decryptData:(NSData *)packageData metadata:(NSData *)metadata {
+    NSData *plain = [self decryptRawData:packageData metadata:metadata];
+    if (!plain || plain.length == 0) return nil;
+    return [[NSString alloc] initWithData:plain encoding:NSUTF8StringEncoding];
 }
 
 @end

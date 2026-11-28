@@ -10,7 +10,7 @@
 #import <objc/message.h>
 
 #define ZLMOD_VERSION @"4.0"
-#define ZLMOD_BUILD   @"Build 10"
+#define ZLMOD_BUILD   @"Build 11"
 
 /** Appends a redacted, formatted line to the ring buffer and <Documents>/ZLMod.log (plus App Group fallback). */
 void ZLModFileLog(NSString *format, ...);
@@ -119,6 +119,8 @@ void ZLModInvalidateCachedAccountScope(void);
 @interface ZLModCryptoBox : NSObject
 + (instancetype)shared;
 - (BOOL)isReady;
+- (NSData *)encryptData:(NSData *)plainData metadata:(NSData *)metadata;
+- (NSData *)decryptRawData:(NSData *)packageData metadata:(NSData *)metadata;
 - (NSData *)encryptString:(NSString *)plainText metadata:(NSData *)metadata;
 - (NSString *)decryptData:(NSData *)packageData metadata:(NSData *)metadata;
 @end
@@ -194,14 +196,21 @@ typedef NS_ENUM(NSInteger, ZLModTypingPolicy) {
                         threadId:(NSString *)threadId
                        timestamp:(NSTimeInterval)timestamp;
 - (NSString *)recalledTextForGlobalId:(int64_t)globalId clientId:(int64_t)clientId;
+- (UIImage *)recalledImageForGlobalId:(int64_t)globalId clientId:(int64_t)clientId;
 - (NSString *)formattedNoticeForGlobalId:(int64_t)globalId clientId:(int64_t)clientId;
 - (NSArray<NSDictionary<NSString *, id> *> *)entriesForCurrentAccount;
 - (NSString *)revealTextForEntryKey:(NSString *)entryKey;
+- (UIImage *)revealImageForEntryKey:(NSString *)entryKey;
 - (NSUInteger)preservedCountForCurrentAccount;
 - (void)clearCurrentAccountHistory;
 - (void)clearAllHistory;
 - (void)pruneExpiredEntries;
 @end
+
+void ZLModPresentPhotoViewer(UIImage *photo,
+                             NSString *senderName,
+                             NSString *captionText,
+                             UIViewController *presenter);
 
 #pragma mark - Utilities (ZLModUtilities.m)
 
