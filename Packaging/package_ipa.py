@@ -199,12 +199,11 @@ def repackage(
 
         main_plist["CFBundleIdentifier"] = bundle_id
         main_plist["CFBundleDisplayName"] = display_name
-        if "UIDesignRequiresCompatibility" in main_plist:
-            removed_compat = main_plist.pop("UIDesignRequiresCompatibility")
-            print(
-                f"[+] Removed UIDesignRequiresCompatibility={removed_compat!r} "
-                "to unlock native iOS 26+ Liquid Glass"
-            )
+        # Preserve UIDesignRequiresCompatibility=True so Zalo's UISearchController / UXNavigationBar
+        # top geometry stays 100% stock and toggling Liquid Glass OFF in settings immediately restores
+        # Zalo's original rectangular Tab Bar without requiring an app restart or plist modification.
+        if "UIDesignRequiresCompatibility" not in main_plist:
+            main_plist["UIDesignRequiresCompatibility"] = True
         if "NSPhotoLibraryAddUsageDescription" not in main_plist:
             main_plist["NSPhotoLibraryAddUsageDescription"] = main_plist.get(
                 "NSPhotoLibraryUsageDescription",

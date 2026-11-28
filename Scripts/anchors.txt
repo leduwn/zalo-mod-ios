@@ -64,7 +64,9 @@ sel	changeSelectedTabIndex:
 sel	skinDidChange
 sel	_reloadTabBarAppearanceWithNotification:
 sel	updateThemeTabbar
+sel	updateDefaultThemeTabbar
 sel	refreshAllBadgeAllTabbar
+sel	fziTabMeContainerView:didLayout:
 sel	sendChat:checkUpload:
 sel	didLogout
 sel	didLogin

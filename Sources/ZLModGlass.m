@@ -1,42 +1,32 @@
 // language: Objective-C, file: ZLModGlass.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.x, arm64)
-// Dual-Engine Apple Liquid Glass Tab Bar:
-//   - iOS 26+: Unlocks UIKit's genuine _UITabBarPlatterView + _UILiquidLensView crystal-clear
-//     water-droplet refraction & chromatic dispersion (same engine as Build 15), with fixes for:
-//       1. Zero top gap on Tab "Cá nhân" (ZSTabMeViewController): strips UIRectEdgeTop and cancels
-//          duplicate top safe-area inset when view.frame.origin.y is already below UINavigationBar.
-//       2. Zero bottom footer slab across all 5 tabs: cancels bottom safe-area inset on ZInstant
-//          containers and sets contentInset.bottom = 96pt.
-//       3. Zero white foggy scroll-pocket mist behind the Tab Bar: sets iOS 26 UIScrollView
-//          bottomEdgeEffect.hidden = YES and clears UITableView sectionIndexBackgroundColor.
-//       4. UXNavigationBar guard: sets UIBarButtonItem.hidesSharedBackground = YES on Zalo headers.
-//   - iOS < 26 (iOS 15–18 / compatibility-locked hosts): Uses our floating crystal-clear stadium
-//     capsule (ZLModGlassBackdropView + concentric ZLModGlassTabItemViews + spring water-droplet).
+// Pure Runtime Plist-Free Apple Liquid Glass Tab Bar (Build 18):
+//   - Zero Info.plist modification required: works identically as a standalone injected dylib,
+//     .deb tweak, or repackaged IPA while keeping UIDesignRequiresCompatibility = True untouched.
+//   - Instant live ON/OFF toggle: turning Liquid Glass OFF in Zalo Mod settings immediately
+//     restores 100% of Zalo's original rectangular Tab Bar without restarting the app.
+//   - Genuine iOS 26+ UIGlassEffect (Regular capsule platter + unclipped bulging Clear interactive
+//     water-droplet lens that refracts tab items & underlying content) with automatic UIBlurEffect
+//     fallback for iOS 15–18 and Reduce Transparency.
+//   - Zero top gap & zero bottom footer bar across all 5 tabs (including Tab "Cá nhân"
+//     ZSTabMeViewController even after popping back from Settings with hidesBottomBarWhenPushed).
 
 #import "ZLMod.h"
 #import <QuartzCore/QuartzCore.h>
 
 typedef void (*ZLModV1Bool)(id, SEL, BOOL);
 typedef void (*ZLModV0)(id, SEL);
-typedef void (*ZLModV1Int)(id, SEL, NSInteger);
-typedef void (*ZLModV1UInt)(id, SEL, NSUInteger);
 typedef void (*ZLModV2Obj)(id, SEL, id, id);
-typedef void (*ZLModV2ObjInt)(id, SEL, id, NSInteger);
-typedef void (*ZLModV3ObjObjBool)(id, SEL, id, id, BOOL);
 typedef void (*ZLModV3ObjObjInt)(id, SEL, id, id, int);
-typedef void (*ZLModV4ObjObjObjUInt)(id, SEL, id, id, id, NSUInteger);
 typedef BOOL (*ZLModPointInsideFn)(id, SEL, CGPoint, UIEvent *);
 
 static const NSInteger kZLModGlassBackdropTag = 0x5A4C474C; // 'ZLGL'
-static const void *kZLModSavedEdgesAssocKey        = &kZLModSavedEdgesAssocKey;
-static const void *kZLModSavedOpaqueAssocKey       = &kZLModSavedOpaqueAssocKey;
-static const void *kZLModSavedSafeAddAssocKey      = &kZLModSavedSafeAddAssocKey;
-static const void *kZLModSavedInsetAssocKey        = &kZLModSavedInsetAssocKey;
-static const void *kZLModSavedEdgeHiddenAssocKey   = &kZLModSavedEdgeHiddenAssocKey;
-static const void *kZLModSavedOrigImageKey         = &kZLModSavedOrigImageKey;
-static const void *kZLModSavedOrigSelImageKey      = &kZLModSavedOrigSelImageKey;
-static const void *kZLModSavedRealBadgeValueKey    = &kZLModSavedRealBadgeValueKey;
-static const void *kZLModSavedRealBadgeHasValKey   = &kZLModSavedRealBadgeHasValKey;
-static const void *kZLModSavedRealBadgeTypeKey     = &kZLModSavedRealBadgeTypeKey;
+static const void *kZLModSavedEdgesAssocKey      = &kZLModSavedEdgesAssocKey;
+static const void *kZLModSavedSafeAddAssocKey    = &kZLModSavedSafeAddAssocKey;
+static const void *kZLModSavedInsetAssocKey      = &kZLModSavedInsetAssocKey;
+static const void *kZLModSavedEdgeHiddenAssocKey = &kZLModSavedEdgeHiddenAssocKey;
+static const void *kZLModSavedRealBadgeValueKey  = &kZLModSavedRealBadgeValueKey;
+static const void *kZLModSavedRealBadgeHasValKey = &kZLModSavedRealBadgeHasValKey;
+static const void *kZLModSavedRealBadgeTypeKey   = &kZLModSavedRealBadgeTypeKey;
 
 static __weak id gTabBarController = nil;
 static __weak UITabBar *gStyledBar = nil;
@@ -54,25 +44,13 @@ static UIColor *gSavedBackgroundColor = nil;
 static UITabBarAppearance *gSavedStandard = nil;
 static UITabBarAppearance *gSavedScrollEdge = nil;
 
-static BOOL ZLModBarSupportsGenuineAppleLiquidGlass(void) {
-    if (!NSClassFromString(@"UIGlassEffect")) return NO;
-    if (!NSClassFromString(@"_UITabBarPlatterView") &&
-        !NSClassFromString(@"_UILiquidLensView")) {
-        return NO;
-    }
-    id compat = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"];
-    if ([compat respondsToSelector:@selector(boolValue)] && [compat boolValue]) {
-        return NO;
-    }
-    return YES;
+static BOOL ZLModDeviceSupportsNativeUIGlassEffect(void) {
+    if (UIAccessibilityIsReduceTransparencyEnabled()) return NO;
+    return (NSClassFromString(@"UIGlassEffect") != nil);
 }
 
 static BOOL ZLModIsGlassEnabled(void) {
     return [[ZLModPreferences shared] boolForKey:kZLModGlassTabBar];
-}
-
-static BOOL ZLModIsGenuineAppleGlassActive(void) {
-    return ZLModIsGlassEnabled() && ZLModBarSupportsGenuineAppleLiquidGlass();
 }
 
 static UIColor *ZLModResolvedActiveTintColor(UITraitCollection *traits) {
@@ -94,71 +72,55 @@ static UIColor *ZLModResolvedActiveTintColor(UITraitCollection *traits) {
 }
 
 NSString *ZLModGlassMaterialDescription(void) {
-    if (ZLModBarSupportsGenuineAppleLiquidGlass()) {
-        return @"Liquid Glass gốc của Apple (iOS 26+)";
+    if (NSClassFromString(@"UIGlassEffect") != nil) {
+        return @"Liquid Glass gốc iOS 26 (UIGlassEffect + Giọt nước nổi)";
     }
     return @"Thanh viên nang kính nổi (iOS 15–18)";
 }
 
-#pragma mark - Navigation Bar Guard (Keeps Zalo's Blue UXNavigationBar Headers Pristine on iOS 26+)
-
-static void ZLModSuppressSharedGlassOnBarItem(UIBarButtonItem *item) {
-    if (!item) return;
-    SEL getSel = sel_registerName("hidesSharedBackground");
-    SEL setSel = sel_registerName("setHidesSharedBackground:");
-    if ([item respondsToSelector:setSel] && [item respondsToSelector:getSel]) {
+static void ZLModApplyCapsuleCornerConfiguration(UIView *view, CGFloat radius) {
+    if (!view) return;
+    view.layer.cornerRadius = radius;
+    if (@available(iOS 13.0, *)) {
+        view.layer.cornerCurve = kCACornerCurveCircular;
+    }
+    Class cornerCfgCls = NSClassFromString(@"UICornerConfiguration");
+    SEL capCfgSel = sel_registerName("capsuleConfiguration");
+    SEL setCornerCfgSel = sel_registerName("setCornerConfiguration:");
+    if (cornerCfgCls && [cornerCfgCls respondsToSelector:capCfgSel] && [view respondsToSelector:setCornerCfgSel]) {
         @try {
-            BOOL cur = ((BOOL (*)(id, SEL))objc_msgSend)(item, getSel);
-            if (!cur) {
-                ((void (*)(id, SEL, BOOL))objc_msgSend)(item, setSel, YES);
-            }
+            id capCfg = ((id (*)(id, SEL))objc_msgSend)(cornerCfgCls, capCfgSel);
+            if (capCfg) ((void (*)(id, SEL, id))objc_msgSend)(view, setCornerCfgSel, capCfg);
         } @catch (__unused NSException *e) {}
     }
 }
 
-static void ZLModGuardNavigationBarItems(UINavigationBar *navBar) {
-    if (![navBar isKindOfClass:[UINavigationBar class]]) return;
-    for (UINavigationItem *navItem in navBar.items) {
-        for (UIBarButtonItem *b in navItem.leftBarButtonItems) {
-            ZLModSuppressSharedGlassOnBarItem(b);
+static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL interactive) {
+    Class glassCls = NSClassFromString(@"UIGlassEffect");
+    if (!glassCls || UIAccessibilityIsReduceTransparencyEnabled()) return nil;
+    id glass = nil;
+    SEL styleSel = sel_registerName("effectWithStyle:");
+    if ([glassCls respondsToSelector:styleSel]) {
+        @try {
+            glass = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassCls, styleSel, style);
+        } @catch (__unused NSException *e) {
+            glass = nil;
         }
-        for (UIBarButtonItem *b in navItem.rightBarButtonItems) {
-            ZLModSuppressSharedGlassOnBarItem(b);
-        }
-        ZLModSuppressSharedGlassOnBarItem(navItem.backBarButtonItem);
     }
+    if (!glass) {
+        @try { glass = [[glassCls alloc] init]; } @catch (__unused NSException *e) { glass = nil; }
+    }
+    if ([glass isKindOfClass:[UIVisualEffect class]]) {
+        SEL setInterSel = sel_registerName("setInteractive:");
+        if ([glass respondsToSelector:setInterSel]) {
+            @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(glass, setInterSel, interactive); } @catch (__unused NSException *e) {}
+        }
+        return (UIVisualEffect *)glass;
+    }
+    return nil;
 }
 
-static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navBar) {
-    if (![navBar isKindOfClass:[UINavigationBar class]]) return;
-    ZLModGuardNavigationBarItems(navBar);
-    if (navBar.isTranslucent) return;
-
-    UIImage *bgImg = [navBar backgroundImageForBarMetrics:UIBarMetricsDefault];
-    UIColor *barTint = navBar.barTintColor;
-    if (!bgImg && !barTint) return;
-
-    UINavigationBarAppearance *std = navBar.standardAppearance;
-    if (std && (std.backgroundImage != nil || std.backgroundColor != nil)) {
-        return;
-    }
-
-    UINavigationBarAppearance *opaqueApp = [[UINavigationBarAppearance alloc] init];
-    [opaqueApp configureWithOpaqueBackground];
-    if (bgImg) opaqueApp.backgroundImage = bgImg;
-    if (barTint) opaqueApp.backgroundColor = barTint;
-    opaqueApp.shadowColor = [UIColor clearColor];
-    if (navBar.titleTextAttributes.count > 0) {
-        opaqueApp.titleTextAttributes = navBar.titleTextAttributes;
-    }
-    navBar.standardAppearance = opaqueApp;
-    if (@available(iOS 15.0, *)) {
-        navBar.scrollEdgeAppearance = opaqueApp;
-        navBar.compactAppearance = opaqueApp;
-    }
-}
-
-#pragma mark - Fallback Capsule Engine for iOS < 26 (ZLModGlassTabItemView + ZLModGlassBackdropView)
+#pragma mark - Tab Item View (Crisp Apple Typography, Template Icons & Live Badges)
 
 @interface ZLModGlassTabItemView : UIView
 @property (nonatomic, strong) UIImageView *iconView;
@@ -207,9 +169,12 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
-    CGFloat iconSize = 23.0;
-    _iconView.frame = CGRectMake(round((w - iconSize) * 0.5), 6.5, iconSize, iconSize);
-    _titleLabel.frame = CGRectMake(2.0, 32.5, MAX(0.0, w - 4.0), 14.5);
+    CGFloat h = self.bounds.size.height;
+    CGFloat iconSize = 23.5;
+    CGFloat iconTop = (h >= 52.0) ? 6.0 : 4.5;
+    CGFloat labelTop = (h >= 52.0) ? 33.0 : 29.5;
+    _iconView.frame = CGRectMake(round((w - iconSize) * 0.5), iconTop, iconSize, iconSize);
+    _titleLabel.frame = CGRectMake(2.0, labelTop, MAX(0.0, w - 4.0), 14.0);
 
     if (!_badgeLabel.hidden) {
         if (_badgeLabel.text.length == 0) {
@@ -223,7 +188,7 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
             CGFloat bh = 16.0;
             CGFloat bw = MAX(bh, ceil(fit.width) + 9.0);
             _badgeLabel.frame = CGRectMake(MIN(w - bw - 2.0, CGRectGetMaxX(_iconView.frame) - 6.0),
-                                           MAX(2.0, CGRectGetMinY(_iconView.frame) - 4.0),
+                                           MAX(1.5, CGRectGetMinY(_iconView.frame) - 4.0),
                                            bw, bh);
             _badgeLabel.layer.cornerRadius = bh * 0.5;
         }
@@ -237,7 +202,7 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
     _iconView.image = img;
     _iconView.tintColor = selected ? activeColor : inactiveColor;
     _titleLabel.textColor = selected ? activeColor : inactiveColor;
-    _titleLabel.font = [UIFont systemFontOfSize:10.5
+    _titleLabel.font = [UIFont systemFontOfSize:10.2
                                          weight:(selected ? UIFontWeightSemibold : UIFontWeightMedium)];
 }
 
@@ -257,7 +222,7 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
 
 - (void)playSelectionBounce {
     CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-    pop.values = @[@1.0, @1.16, @0.96, @1.02, @1.0];
+    pop.values = @[@1.0, @1.15, @0.96, @1.02, @1.0];
     pop.keyTimes = @[@0.0, @0.32, @0.65, @0.85, @1.0];
     pop.duration = 0.34;
     pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
@@ -266,13 +231,15 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
 
 @end
 
+#pragma mark - Apple Liquid Glass Backdrop & Unclipped Bulging Water-Droplet View
+
 @interface ZLModGlassBackdropView : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UIView *shadowContainer;
 @property (nonatomic, strong) UIVisualEffectView *blurView;
-@property (nonatomic, strong) UIView *surfaceTintView;
 @property (nonatomic, strong) CAGradientLayer *specularRimGradient;
 @property (nonatomic, strong) CAShapeLayer *specularRimMask;
 @property (nonatomic, strong) UIView *selectionLensView;
+@property (nonatomic, strong) UIVisualEffectView *liftedDropletView;
 @property (nonatomic, strong) UIView *itemsContainerView;
 @property (nonatomic, strong) NSMutableArray<ZLModGlassTabItemView *> *itemViews;
 @property (nonatomic, strong) UISelectionFeedbackGenerator *feedbackGen;
@@ -291,35 +258,6 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
 
 @implementation ZLModGlassBackdropView
 
-+ (UIVisualEffect *)createPreferredGlassOrBlurEffect:(BOOL *)outIsNativeGlass {
-    Class glassCls = NSClassFromString(@"UIGlassEffect");
-    if (glassCls) {
-        id glass = nil;
-        SEL styleSel = sel_registerName("effectWithStyle:");
-        if ([glassCls respondsToSelector:styleSel]) {
-            @try {
-                // UIGlassEffectStyleClear = 1: crystal-clear transparent glass
-                glass = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassCls, styleSel, 1);
-            } @catch (__unused NSException *e) {
-                glass = nil;
-            }
-        }
-        if (!glass) {
-            @try { glass = [[glassCls alloc] init]; } @catch (__unused NSException *e) { glass = nil; }
-        }
-        if ([glass isKindOfClass:[UIVisualEffect class]]) {
-            SEL setInterSel = sel_registerName("setInteractive:");
-            if ([glass respondsToSelector:setInterSel]) {
-                @try { ((void (*)(id, SEL, BOOL))objc_msgSend)(glass, setInterSel, YES); } @catch (__unused NSException *e) {}
-            }
-            if (outIsNativeGlass) *outIsNativeGlass = YES;
-            return (UIVisualEffect *)glass;
-        }
-    }
-    if (outIsNativeGlass) *outIsNativeGlass = NO;
-    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
-}
-
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
@@ -334,53 +272,34 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.tag = kZLModGlassBackdropTag;
 
+        // Unclipped floating container so the lifted water-droplet bulges naturally above & below the bar!
         _shadowContainer = [[UIView alloc] initWithFrame:CGRectZero];
         _shadowContainer.userInteractionEnabled = YES;
+        _shadowContainer.clipsToBounds = NO;
         _shadowContainer.backgroundColor = [UIColor clearColor];
         _shadowContainer.layer.shadowColor = [UIColor blackColor].CGColor;
-        _shadowContainer.layer.shadowRadius = 16.0f;
-        _shadowContainer.layer.shadowOffset = CGSizeMake(0.0, 5.0);
+        _shadowContainer.layer.shadowRadius = 18.0f;
+        _shadowContainer.layer.shadowOffset = CGSizeMake(0.0, 6.0);
         [self addSubview:_shadowContainer];
 
-        BOOL nativeGlass = NO;
-        UIVisualEffect *effect = [[self class] createPreferredGlassOrBlurEffect:&nativeGlass];
-        _usesNativeUIGlassEffect = nativeGlass;
+        // 1. Base Platter: Genuine Apple UIGlassEffectStyleRegular (0) on iOS 26+, UltraThinMaterial on iOS 15–18
+        UIVisualEffect *platterEffect = ZLModCreateUIGlassEffectWithStyle(0, YES);
+        _usesNativeUIGlassEffect = (platterEffect != nil);
+        if (!platterEffect) {
+            platterEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+        }
 
-        _blurView = [[UIVisualEffectView alloc] initWithEffect:effect];
-        _blurView.userInteractionEnabled = YES;
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:platterEffect];
+        _blurView.userInteractionEnabled = NO;
         _blurView.clipsToBounds = YES;
-        if (@available(iOS 13.0, *)) {
-            _blurView.layer.cornerCurve = kCACornerCurveCircular;
-        }
-        Class cornerCfgCls = NSClassFromString(@"UICornerConfiguration");
-        SEL capCfgSel = sel_registerName("capsuleConfiguration");
-        SEL setCornerCfgSel = sel_registerName("setCornerConfiguration:");
-        if (cornerCfgCls && [cornerCfgCls respondsToSelector:capCfgSel] && [_blurView respondsToSelector:setCornerCfgSel]) {
-            @try {
-                id capCfg = ((id (*)(id, SEL))objc_msgSend)(cornerCfgCls, capCfgSel);
-                if (capCfg) ((void (*)(id, SEL, id))objc_msgSend)(_blurView, setCornerCfgSel, capCfg);
-            } @catch (__unused NSException *e) {}
-        }
         [_shadowContainer addSubview:_blurView];
 
-        _surfaceTintView = [[UIView alloc] initWithFrame:CGRectZero];
-        _surfaceTintView.userInteractionEnabled = NO;
-        _surfaceTintView.backgroundColor = [UIColor clearColor];
-        _surfaceTintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [_blurView.contentView addSubview:_surfaceTintView];
-
+        // 2. Resting Concentric Selection Pill (matches Apple's borderless soft tint capsule)
         _selectionLensView = [[UIView alloc] initWithFrame:CGRectZero];
         _selectionLensView.userInteractionEnabled = NO;
-        if (@available(iOS 13.0, *)) {
-            _selectionLensView.layer.cornerCurve = kCACornerCurveCircular;
-        }
         [_blurView.contentView addSubview:_selectionLensView];
 
-        _itemsContainerView = [[UIView alloc] initWithFrame:CGRectZero];
-        _itemsContainerView.userInteractionEnabled = NO;
-        _itemsContainerView.backgroundColor = [UIColor clearColor];
-        [_blurView.contentView addSubview:_itemsContainerView];
-
+        // Specular rim for iOS 15–18 fallback (hidden on iOS 26+ where UIGlassEffect draws optical rim natively)
         _specularRimGradient = [CAGradientLayer layer];
         _specularRimGradient.startPoint = CGPointMake(0.25, 0.0);
         _specularRimGradient.endPoint = CGPointMake(0.75, 1.0);
@@ -389,9 +308,37 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
         _specularRimMask = [CAShapeLayer layer];
         _specularRimMask.fillColor = [UIColor clearColor].CGColor;
         _specularRimMask.strokeColor = [UIColor whiteColor].CGColor;
-        _specularRimMask.lineWidth = 0.9f;
+        _specularRimMask.lineWidth = 0.85f;
         _specularRimGradient.mask = _specularRimMask;
         [_blurView.contentView.layer addSublayer:_specularRimGradient];
+
+        // 3. Tab Items Container (placed directly in _shadowContainer above _blurView)
+        _itemsContainerView = [[UIView alloc] initWithFrame:CGRectZero];
+        _itemsContainerView.userInteractionEnabled = NO;
+        _itemsContainerView.clipsToBounds = NO;
+        _itemsContainerView.backgroundColor = [UIColor clearColor];
+        [_shadowContainer addSubview:_itemsContainerView];
+
+        // 4. Lifted Interactive Water-Droplet Lens (UIGlassEffectStyleClear = 1 on iOS 26+)
+        UIVisualEffect *dropletEffect = ZLModCreateUIGlassEffectWithStyle(1, YES);
+        if (!dropletEffect) {
+            dropletEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+        }
+        _liftedDropletView = [[UIVisualEffectView alloc] initWithEffect:dropletEffect];
+        _liftedDropletView.userInteractionEnabled = NO;
+        _liftedDropletView.clipsToBounds = YES;
+        _liftedDropletView.alpha = 0.0;
+        _liftedDropletView.layer.shadowColor = [UIColor blackColor].CGColor;
+        _liftedDropletView.layer.shadowRadius = 12.0f;
+        _liftedDropletView.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+        _liftedDropletView.layer.shadowOpacity = 0.14f;
+        if (_usesNativeUIGlassEffect) {
+            // On iOS 26+, UIGlassEffectStyleClear optically refracts the icon & label beneath it!
+            [_shadowContainer insertSubview:_liftedDropletView aboveSubview:_itemsContainerView];
+        } else {
+            // On iOS 15–18, UIBlurEffect sits behind items so labels remain 100% sharp during drag.
+            [_shadowContainer insertSubview:_liftedDropletView belowSubview:_itemsContainerView];
+        }
 
         UILongPressGestureRecognizer *touchGesture =
             [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLiquidTouch:)];
@@ -412,74 +359,85 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(__unused UIEvent *)event {
-    return CGRectContainsPoint(_shadowContainer.frame, point);
+    return CGRectContainsPoint(CGRectInset(_shadowContainer.frame, -6.0, -8.0), point);
 }
 
 - (UIColor *)inactiveTabColorForDark:(BOOL)isDark {
     return isDark
-        ? [UIColor colorWithWhite:0.95 alpha:0.92]
-        : [UIColor colorWithWhite:0.10 alpha:0.88];
+        ? [UIColor colorWithWhite:0.96 alpha:0.92]
+        : [UIColor colorWithWhite:0.08 alpha:0.90];
 }
 
-- (void)applyLensAppearanceInteractive:(BOOL)interactive isDark:(BOOL)isDark {
-    if (interactive) {
-        _selectionLensView.backgroundColor = isDark
-            ? [UIColor colorWithWhite:1.0 alpha:0.15]
-            : [UIColor colorWithWhite:1.0 alpha:0.20];
-        _selectionLensView.layer.borderWidth = 1.0f;
-        _selectionLensView.layer.borderColor = (isDark
-            ? [UIColor colorWithWhite:1.0 alpha:0.42]
-            : [UIColor colorWithWhite:1.0 alpha:0.88]).CGColor;
+- (void)applyRestingLensAppearanceForDark:(BOOL)isDark {
+    _selectionLensView.backgroundColor = isDark
+        ? [UIColor colorWithWhite:1.0 alpha:0.14]
+        : [UIColor colorWithWhite:0.0 alpha:0.068];
+    _selectionLensView.layer.borderWidth = 0.0f;
+    if (!_usesNativeUIGlassEffect) {
+        _liftedDropletView.layer.borderWidth = 0.9f;
+        _liftedDropletView.layer.borderColor = (isDark
+            ? [UIColor colorWithWhite:1.0 alpha:0.38]
+            : [UIColor colorWithWhite:1.0 alpha:0.85]).CGColor;
     } else {
-        _selectionLensView.backgroundColor = isDark
-            ? [UIColor colorWithWhite:1.0 alpha:0.12]
-            : [UIColor colorWithWhite:0.0 alpha:0.055];
-        _selectionLensView.layer.borderWidth = 0.6f;
-        _selectionLensView.layer.borderColor = (isDark
-            ? [UIColor colorWithWhite:1.0 alpha:0.22]
-            : [UIColor colorWithWhite:1.0 alpha:0.55]).CGColor;
+        _liftedDropletView.layer.borderWidth = 0.0f;
     }
 }
 
 - (void)updateDynamicPaletteForce:(BOOL)force {
+    BOOL wantNativeGlass = ZLModDeviceSupportsNativeUIGlassEffect();
     BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    NSInteger mode = isDark ? 1 : 0;
+    NSInteger mode = (isDark ? 1 : 0) | (wantNativeGlass ? 2 : 0);
     if (!force && _appliedStyleMode == mode) return;
     _appliedStyleMode = mode;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
-    _surfaceTintView.backgroundColor = [UIColor clearColor];
-    if (_usesNativeUIGlassEffect) {
-        _shadowContainer.layer.shadowOpacity = isDark ? 0.30f : 0.09f;
+    if (wantNativeGlass) {
+        if (!_usesNativeUIGlassEffect) {
+            UIVisualEffect *pe = ZLModCreateUIGlassEffectWithStyle(0, YES);
+            UIVisualEffect *de = ZLModCreateUIGlassEffectWithStyle(1, YES);
+            if (pe && de) {
+                _blurView.effect = pe;
+                _liftedDropletView.effect = de;
+                _usesNativeUIGlassEffect = YES;
+                [_shadowContainer insertSubview:_liftedDropletView aboveSubview:_itemsContainerView];
+            }
+        }
+        _shadowContainer.layer.shadowOpacity = isDark ? 0.28f : 0.08f;
         _blurView.layer.borderWidth = 0.0f;
         _specularRimGradient.hidden = YES;
-    } else if (isDark) {
-        _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-        _shadowContainer.layer.shadowOpacity = 0.34f;
-        _blurView.layer.borderWidth = 0.5f;
-        _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
-        _specularRimGradient.hidden = NO;
-        _specularRimGradient.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.32].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
-        ];
     } else {
-        _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
-        _shadowContainer.layer.shadowOpacity = 0.10f;
-        _blurView.layer.borderWidth = 0.5f;
-        _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.58].CGColor;
-        _specularRimGradient.hidden = NO;
-        _specularRimGradient.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.88].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.70].CGColor,
-        ];
+        _usesNativeUIGlassEffect = NO;
+        [_shadowContainer insertSubview:_liftedDropletView belowSubview:_itemsContainerView];
+        if (isDark) {
+            _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
+            _liftedDropletView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+            _shadowContainer.layer.shadowOpacity = 0.34f;
+            _blurView.layer.borderWidth = 0.5f;
+            _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+            _specularRimGradient.hidden = NO;
+            _specularRimGradient.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:0.32].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
+            ];
+        } else {
+            _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight];
+            _liftedDropletView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
+            _shadowContainer.layer.shadowOpacity = 0.11f;
+            _blurView.layer.borderWidth = 0.5f;
+            _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.62].CGColor;
+            _specularRimGradient.hidden = NO;
+            _specularRimGradient.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:0.90].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.24].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.72].CGColor,
+            ];
+        }
     }
 
-    [self applyLensAppearanceInteractive:_isInteracting isDark:isDark];
+    [self applyRestingLensAppearanceForDark:isDark];
     [CATransaction commit];
 
     [self refreshItemSelectionColorsForIndex:(_isInteracting && _interactiveIndex != NSNotFound)
@@ -515,6 +473,20 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
     return CGRectMake(inset + (CGFloat)idx * slotW, inset, slotW, lensH);
 }
 
+- (CGRect)liftedDropletFrameForCenterX:(CGFloat)centerX count:(NSUInteger)count {
+    CGFloat pillW = _blurView.bounds.size.width;
+    CGFloat pillH = _blurView.bounds.size.height;
+    CGFloat inset = 4.0;
+    CGFloat slotW = MAX(60.0, pillW - inset * 2.0) / (CGFloat)MAX((NSUInteger)1, count);
+    CGFloat dropW = slotW + 14.0;
+    CGFloat dropH = pillH + 10.0; // Bulges 5pt above & 5pt below the 62pt capsule!
+    CGFloat minX = -3.0;
+    CGFloat maxX = MAX(minX, pillW - dropW + 3.0);
+    CGFloat x = MIN(MAX(centerX - dropW * 0.5, minX), maxX);
+    CGFloat y = (pillH - dropH) * 0.5;
+    return CGRectMake(x, y, dropW, dropH);
+}
+
 - (NSUInteger)slotIndexForPointX:(CGFloat)x count:(NSUInteger)count {
     if (count <= 1) return 0;
     CGFloat inset = 4.0;
@@ -530,13 +502,7 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
     NSUInteger count = _itemViews.count;
     if (count == 0) return;
 
-    CGPoint pt = [gr locationInView:_blurView.contentView];
-    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    CGFloat inset = 4.0;
-    CGFloat pillW = _blurView.bounds.size.width;
-    CGFloat pillH = _blurView.bounds.size.height;
-    CGFloat slotW = MAX(60.0, pillW - inset * 2.0) / (CGFloat)count;
-    CGFloat lensH = MAX(32.0, pillH - inset * 2.0);
+    CGPoint pt = [gr locationInView:_shadowContainer];
 
     if (gr.state == UIGestureRecognizerStateBegan) {
         _isInteracting = YES;
@@ -550,21 +516,30 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
             [_feedbackGen selectionChanged];
         }
         [self refreshItemSelectionColorsForIndex:idx];
-        [_blurView.contentView insertSubview:_selectionLensView aboveSubview:_itemsContainerView];
 
-        CGRect targetFrame = [self concentricLensFrameForSlotIndex:idx count:count];
-        [UIView animateWithDuration:0.26
+        CGRect restingStart = (_currentSelectedIndex != NSNotFound && (NSUInteger)_currentSelectedIndex < count)
+            ? [self concentricLensFrameForSlotIndex:(NSUInteger)_currentSelectedIndex count:count]
+            : [self concentricLensFrameForSlotIndex:idx count:count];
+        if (_liftedDropletView.alpha < 0.02) {
+            _liftedDropletView.transform = CGAffineTransformIdentity;
+            _liftedDropletView.frame = restingStart;
+            ZLModApplyCapsuleCornerConfiguration(_liftedDropletView, restingStart.size.height * 0.5);
+        }
+
+        CGRect targetDrop = [self liftedDropletFrameForCenterX:CGRectGetMidX([self concentricLensFrameForSlotIndex:idx count:count])
+                                                         count:count];
+        [UIView animateWithDuration:0.28
                               delay:0.0
-             usingSpringWithDamping:0.74
-              initialSpringVelocity:0.5
+             usingSpringWithDamping:0.72
+              initialSpringVelocity:0.55
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
-            self->_shadowContainer.transform = CGAffineTransformMakeScale(1.014, 1.014);
-            self->_selectionLensView.transform = CGAffineTransformIdentity;
-            self->_selectionLensView.frame = targetFrame;
-            self->_selectionLensView.layer.cornerRadius = lensH * 0.5;
-            self->_selectionLensView.transform = CGAffineTransformMakeScale(1.07, 1.06);
-            [self applyLensAppearanceInteractive:YES isDark:isDark];
+            self->_shadowContainer.transform = CGAffineTransformMakeScale(1.016, 1.016);
+            self->_selectionLensView.alpha = 0.0;
+            self->_liftedDropletView.alpha = 1.0;
+            self->_liftedDropletView.transform = CGAffineTransformIdentity;
+            self->_liftedDropletView.frame = targetDrop;
+            ZLModApplyCapsuleCornerConfiguration(self->_liftedDropletView, targetDrop.size.height * 0.5);
         } completion:nil];
         return;
     }
@@ -582,22 +557,22 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
             [_feedbackGen selectionChanged];
             [_feedbackGen prepare];
             [self refreshItemSelectionColorsForIndex:idx];
+            // Switch Zalo tab live while scrubbing across the capsule just like Apple's native iOS 26 Tab Bar!
+            [self activateZaloTabAtIndex:idx];
         }
 
-        CGFloat minX = inset;
-        CGFloat maxX = MAX(minX, pillW - inset - slotW);
-        CGFloat clampedX = MIN(MAX(pt.x - slotW * 0.5, minX), maxX);
-        CGFloat stretchX = 1.07 + MIN(0.07, vx / 2600.0);
-        CGFloat squashY = 1.06 - MIN(0.04, vx / 3600.0);
+        CGRect dragDrop = [self liftedDropletFrameForCenterX:pt.x count:count];
+        CGFloat stretchX = 1.0 + MIN(0.085, vx / 2400.0);
+        CGFloat squashY = 1.0 - MIN(0.045, vx / 3400.0);
 
-        [UIView animateWithDuration:0.12
+        [UIView animateWithDuration:0.11
                               delay:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
-            self->_selectionLensView.transform = CGAffineTransformIdentity;
-            self->_selectionLensView.frame = CGRectMake(clampedX, inset, slotW, lensH);
-            self->_selectionLensView.layer.cornerRadius = lensH * 0.5;
-            self->_selectionLensView.transform = CGAffineTransformMakeScale(stretchX, squashY);
+            self->_liftedDropletView.transform = CGAffineTransformIdentity;
+            self->_liftedDropletView.frame = dragDrop;
+            ZLModApplyCapsuleCornerConfiguration(self->_liftedDropletView, dragDrop.size.height * 0.5);
+            self->_liftedDropletView.transform = CGAffineTransformMakeScale(stretchX, squashY);
         } completion:nil];
         return;
     }
@@ -610,24 +585,28 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
         _interactiveIndex = NSNotFound;
         _currentSelectedIndex = (NSInteger)finalIdx;
 
-        [_blurView.contentView insertSubview:_selectionLensView belowSubview:_itemsContainerView];
         [self refreshItemSelectionColorsForIndex:finalIdx];
         if (finalIdx < _itemViews.count) {
             [_itemViews[finalIdx] playSelectionBounce];
         }
 
         CGRect snapFrame = [self concentricLensFrameForSlotIndex:finalIdx count:count];
+        CGFloat snapRadius = snapFrame.size.height * 0.5;
+        _selectionLensView.frame = snapFrame;
+        ZLModApplyCapsuleCornerConfiguration(_selectionLensView, snapRadius);
+
         [UIView animateWithDuration:0.38
                               delay:0.0
              usingSpringWithDamping:0.76
-              initialSpringVelocity:0.55
+              initialSpringVelocity:0.50
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self->_shadowContainer.transform = CGAffineTransformIdentity;
-            self->_selectionLensView.transform = CGAffineTransformIdentity;
-            self->_selectionLensView.frame = snapFrame;
-            self->_selectionLensView.layer.cornerRadius = lensH * 0.5;
-            [self applyLensAppearanceInteractive:NO isDark:isDark];
+            self->_liftedDropletView.transform = CGAffineTransformIdentity;
+            self->_liftedDropletView.frame = snapFrame;
+            ZLModApplyCapsuleCornerConfiguration(self->_liftedDropletView, snapRadius);
+            self->_liftedDropletView.alpha = 0.0;
+            self->_selectionLensView.alpha = 1.0;
         } completion:nil];
 
         if (gr.state == UIGestureRecognizerStateEnded) {
@@ -641,10 +620,14 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
     UIViewController *tabVC = self.boundTabVC;
     if (!bar || idx >= bar.items.count) return;
 
+    if ([tabVC isKindOfClass:[UITabBarController class]] && ((UITabBarController *)tabVC).selectedIndex == idx) {
+        return;
+    }
+
     SEL changeSel = sel_registerName("changeSelectedTabIndex:");
     if (tabVC && [tabVC respondsToSelector:changeSel]) {
         @try {
-            ((ZLModV1UInt)objc_msgSend)(tabVC, changeSel, idx);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(tabVC, changeSel, idx);
             return;
         } @catch (__unused NSException *e) {}
     }
@@ -708,9 +691,9 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
 
     CGFloat barW = MAX(1.0, tabBar.bounds.size.width);
     for (UIView *sub in tabBar.subviews) {
-        if (sub == self || sub.hidden) continue;
+        if (sub == self) continue;
         NSString *cls = NSStringFromClass([sub class]);
-        if ([cls containsString:@"Badge"]) {
+        if ([cls containsString:@"Badge"] && !sub.hidden) {
             CGFloat cx = CGRectGetMidX(sub.frame);
             NSInteger slot = (NSInteger)floor((cx / barW) * (CGFloat)count);
             if (slot < 0) slot = 0;
@@ -757,6 +740,7 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
     UIEdgeInsets safe = UIEdgeInsetsZero;
     if (@available(iOS 11.0, *)) safe = tabBar.safeAreaInsets;
 
+    // Exact Apple iOS 26 UITabBar capsule geometry: 20pt horizontal margin, 62pt tall stadium capsule
     CGFloat horizInset = 20.0;
     CGFloat pillHeight = (safe.bottom > 8.0) ? 62.0 : 54.0;
     CGFloat pillTop = (safe.bottom > 8.0) ? 0.0 : -7.0;
@@ -770,9 +754,8 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
         _shadowContainer.transform = CGAffineTransformIdentity;
         _shadowContainer.frame = pillFrame;
         _blurView.frame = _shadowContainer.bounds;
-        _surfaceTintView.frame = _blurView.bounds;
-        _itemsContainerView.frame = _blurView.bounds;
-        _blurView.layer.cornerRadius = radius;
+        _itemsContainerView.frame = _shadowContainer.bounds;
+        ZLModApplyCapsuleCornerConfiguration(_blurView, radius);
         _shadowContainer.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_shadowContainer.bounds
                                                                        cornerRadius:radius].CGPath;
 
@@ -818,18 +801,18 @@ static void ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(UINavigationBar *navB
                          animations:^{
             self->_selectionLensView.transform = CGAffineTransformIdentity;
             self->_selectionLensView.frame = targetLensFrame;
-            self->_selectionLensView.layer.cornerRadius = lensRadius;
+            ZLModApplyCapsuleCornerConfiguration(self->_selectionLensView, lensRadius);
         } completion:nil];
     } else {
         _selectionLensView.transform = CGAffineTransformIdentity;
         _selectionLensView.frame = targetLensFrame;
-        _selectionLensView.layer.cornerRadius = lensRadius;
+        ZLModApplyCapsuleCornerConfiguration(_selectionLensView, lensRadius);
     }
 }
 
 @end
 
-#pragma mark - TabBar Discovery, Genuine Apple Item/Badge Sync & Glitch-Free Underflow
+#pragma mark - TabBar Discovery & Glitch-Free Bottom-Only Underflow (Zero Top Gap & Zero Bottom Bar)
 
 static UITabBar *ZLModFindUITabBarInView(UIView *root, NSUInteger depth) {
     if (!root || depth > 7) return nil;
@@ -928,115 +911,6 @@ static void ZLModSetNativeTabSubviewsSuppressed(UITabBar *bar, BOOL suppressed) 
     }
 }
 
-static void ZLModSuppressLegacyZaloBadgeViewsInHierarchy(UIView *view, BOOL suppressed, NSUInteger depth) {
-    if (!view || depth > 5) return;
-    for (UIView *sub in view.subviews) {
-        NSString *cls = NSStringFromClass([sub class]);
-        if ([cls containsString:@"TabbarBadgeView"]) {
-            CGFloat targetAlpha = suppressed ? 0.0 : 1.0;
-            if (fabs(sub.alpha - targetAlpha) > 0.01) {
-                sub.alpha = targetAlpha;
-            }
-            continue;
-        }
-        ZLModSuppressLegacyZaloBadgeViewsInHierarchy(sub, suppressed, depth + 1);
-    }
-}
-
-static void ZLModApplyNativeGlassToTabItem(UITabBarItem *item) {
-    if (!item) return;
-
-    UIImage *curImg = item.image;
-    if (curImg && curImg.renderingMode != UIImageRenderingModeAlwaysTemplate) {
-        objc_setAssociatedObject(item, kZLModSavedOrigImageKey, curImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        item.image = [curImg imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-    }
-
-    UIImage *curSelImg = item.selectedImage;
-    if (curSelImg && curSelImg.renderingMode != UIImageRenderingModeAlwaysTemplate) {
-        objc_setAssociatedObject(item, kZLModSavedOrigSelImageKey, curSelImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        item.selectedImage = [curSelImg imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-    }
-
-    if ([item titleTextAttributesForState:UIControlStateNormal].count > 0) {
-        [item setTitleTextAttributes:nil forState:UIControlStateNormal];
-    }
-    if ([item titleTextAttributesForState:UIControlStateSelected].count > 0) {
-        [item setTitleTextAttributes:nil forState:UIControlStateSelected];
-    }
-
-    id maskLayer = ZLModSafeObjectProperty(item, sel_registerName("zMaskBGBadge"));
-    if ([maskLayer isKindOfClass:[CALayer class]] && [(CALayer *)maskLayer superlayer] != nil) {
-        [(CALayer *)maskLayer removeFromSuperlayer];
-    }
-
-    NSNumber *hasSavedBadge = objc_getAssociatedObject(item, kZLModSavedRealBadgeHasValKey);
-    if ([hasSavedBadge boolValue]) {
-        NSString *realVal = objc_getAssociatedObject(item, kZLModSavedRealBadgeValueKey);
-        NSNumber *realType = objc_getAssociatedObject(item, kZLModSavedRealBadgeTypeKey);
-        NSString *desired = nil;
-        if (realVal != nil) {
-            if (realVal.length > 0) {
-                desired = realVal;
-            } else if ([realType intValue] > 0) {
-                desired = @"●";
-            }
-        }
-        NSString *curBv = item.badgeValue;
-        BOOL same = (curBv == desired) || (curBv && desired && [curBv isEqualToString:desired]);
-        if (!same) {
-            item.badgeValue = desired;
-        }
-    }
-
-    UIColor *sysRed = [UIColor systemRedColor];
-    if (!item.badgeColor || CGColorGetAlpha(item.badgeColor.CGColor) < 0.1) {
-        item.badgeColor = sysRed;
-    }
-    NSDictionary *curBadgeAttrs = [item badgeTextAttributesForState:UIControlStateNormal];
-    UIColor *curFg = curBadgeAttrs[NSForegroundColorAttributeName];
-    if (curFg && CGColorGetAlpha(curFg.CGColor) < 0.1) {
-        NSDictionary *whiteAttrs = @{NSForegroundColorAttributeName: [UIColor whiteColor]};
-        [item setBadgeTextAttributes:whiteAttrs forState:UIControlStateNormal];
-        [item setBadgeTextAttributes:whiteAttrs forState:UIControlStateSelected];
-    }
-}
-
-static void ZLModRestoreTabItemsFromNativeGlass(UITabBar *bar) {
-    if (!bar) return;
-    for (UITabBarItem *item in bar.items) {
-        UIImage *origImg = objc_getAssociatedObject(item, kZLModSavedOrigImageKey);
-        if (origImg) {
-            item.image = origImg;
-            objc_setAssociatedObject(item, kZLModSavedOrigImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        UIImage *origSel = objc_getAssociatedObject(item, kZLModSavedOrigSelImageKey);
-        if (origSel) {
-            item.selectedImage = origSel;
-            objc_setAssociatedObject(item, kZLModSavedOrigSelImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    }
-    ZLModSuppressLegacyZaloBadgeViewsInHierarchy(bar, NO, 0);
-}
-
-static void ZLModSyncNativeTabItemsForLiquidGlass(UITabBar *bar) {
-    if (!bar) return;
-    UIColor *desiredTint = ZLModResolvedActiveTintColor(bar.traitCollection);
-    if (!bar.tintColor || ![bar.tintColor isEqual:desiredTint]) {
-        bar.tintColor = desiredTint;
-    }
-    if (bar.unselectedItemTintColor != nil) {
-        bar.unselectedItemTintColor = nil;
-    }
-    if (bar.itemPositioning != UITabBarItemPositioningAutomatic) {
-        bar.itemPositioning = UITabBarItemPositioningAutomatic;
-    }
-    for (UITabBarItem *item in bar.items) {
-        ZLModApplyNativeGlassToTabItem(item);
-    }
-    ZLModSuppressLegacyZaloBadgeViewsInHierarchy(bar, YES, 0);
-}
-
 static BOOL ZLModIsZInstantSafeAreaPinnedVC(UIViewController *vc) {
     if (!vc) return NO;
     Class tabMeCls = NSClassFromString(@"ZSTabMeViewController");
@@ -1056,11 +930,8 @@ static BOOL ZLModIsRootTabContentViewController(UIViewController *vc) {
     return NO;
 }
 
-// Hides iOS 26's white bottom/top UIScrollEdgeEffect mist pocket so the floating glass capsule
-// remains 100% crystal-clear without a foggy scrim across the bottom of Tin nhắn / Danh bạ / Cá nhân.
 static void ZLModSetScrollEdgePocketHidden(UIScrollView *sv, BOOL hidePocket) {
     SEL bottomEdgeSel = sel_registerName("bottomEdgeEffect");
-    SEL topEdgeSel = sel_registerName("topEdgeEffect");
     SEL setHiddenSel = sel_registerName("setHidden:");
     SEL isHiddenSel = sel_registerName("isHidden");
 
@@ -1084,25 +955,17 @@ static void ZLModSetScrollEdgePocketHidden(UIScrollView *sv, BOOL hidePocket) {
                     }
                 }
             }
-            if (hidePocket && [sv respondsToSelector:topEdgeSel]) {
-                id topEdge = ((id (*)(id, SEL))objc_msgSend)(sv, topEdgeSel);
-                if (topEdge && [topEdge respondsToSelector:setHiddenSel] && [topEdge respondsToSelector:isHiddenSel]) {
-                    if (!((BOOL (*)(id, SEL))objc_msgSend)(topEdge, isHiddenSel)) {
-                        ((void (*)(id, SEL, BOOL))objc_msgSend)(topEdge, setHiddenSel, YES);
-                    }
-                }
-            }
         } @catch (__unused NSException *e) {}
     }
 }
 
 static void ZLModAdjustScrollViewsInRootView(UIView *root, BOOL glassEnabled, NSUInteger depth) {
     if (!root || depth > 8) return;
-    if (glassEnabled && root.superview && depth > 0 && depth <= 3) {
+    if (glassEnabled && root.superview && depth > 0 && depth <= 4) {
         CGFloat parentH = root.superview.bounds.size.height;
         CGFloat curMaxY = CGRectGetMaxY(root.frame);
         if (parentH > 200.0 && root.frame.size.width > 240.0 &&
-            curMaxY < parentH - 10.0 && curMaxY > parentH - 130.0) {
+            curMaxY < parentH - 8.0 && curMaxY > parentH - 135.0) {
             CGRect rf = root.frame;
             rf.size.height = parentH - rf.origin.y;
             root.frame = rf;
@@ -1143,105 +1006,98 @@ static void ZLModAdjustScrollViewsInRootView(UIView *root, BOOL glassEnabled, NS
     }
 }
 
-static void ZLModSyncSingleRootTabVCUnderflow(UIViewController *rootVC, BOOL onRootScreen, BOOL enabled) {
-    if (!rootVC) return;
+static BOOL gInTabMeSafeAreaSync = NO;
 
-    NSNumber *savedEdges = objc_getAssociatedObject(rootVC, kZLModSavedEdgesAssocKey);
-    NSNumber *savedOpaque = objc_getAssociatedObject(rootVC, kZLModSavedOpaqueAssocKey);
-    NSValue *savedSafeAdd = objc_getAssociatedObject(rootVC, kZLModSavedSafeAddAssocKey);
+static void ZLModSyncSingleRootTabVCUnderflow(UIViewController *rootVC, BOOL enabled) {
+    if (!rootVC || gInTabMeSafeAreaSync) return;
+    gInTabMeSafeAreaSync = YES;
+    @try {
+        NSNumber *savedEdges = objc_getAssociatedObject(rootVC, kZLModSavedEdgesAssocKey);
+        NSValue *savedSafeAdd = objc_getAssociatedObject(rootVC, kZLModSavedSafeAddAssocKey);
 
-    if (enabled) {
-        if (!savedEdges) {
-            objc_setAssociatedObject(rootVC, kZLModSavedEdgesAssocKey,
-                                     @(rootVC.edgesForExtendedLayout),
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(rootVC, kZLModSavedOpaqueAssocKey,
-                                     @(rootVC.extendedLayoutIncludesOpaqueBars),
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-
-        // CRITICAL: Strip UIRectEdgeTop so opaque UINavigationBar never double-offsets top layout!
-        UIRectEdge baseEdges = savedEdges ? (UIRectEdge)savedEdges.unsignedIntegerValue : rootVC.edgesForExtendedLayout;
-        UIRectEdge desiredEdges = (baseEdges & ~UIRectEdgeTop) | UIRectEdgeBottom;
-        if (rootVC.edgesForExtendedLayout != desiredEdges) {
-            rootVC.edgesForExtendedLayout = desiredEdges;
-        }
-        if (!rootVC.extendedLayoutIncludesOpaqueBars) {
-            rootVC.extendedLayoutIncludesOpaqueBars = YES;
-        }
-
-        if (onRootScreen && rootVC.isViewLoaded) {
-            if (rootVC.view.superview) {
-                CGRect vf = rootVC.view.frame;
-                CGFloat targetH = rootVC.view.superview.bounds.size.height - vf.origin.y;
-                if (targetH > 120.0 && vf.size.height < targetH - 0.5 && vf.size.height > targetH - 135.0) {
-                    vf.size.height = targetH;
-                    rootVC.view.frame = vf;
-                    [rootVC.view setNeedsLayout];
-                }
+        if (enabled) {
+            if (!savedEdges) {
+                objc_setAssociatedObject(rootVC, kZLModSavedEdgesAssocKey,
+                                         @(rootVC.edgesForExtendedLayout),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
 
+            // Preserve UIRectEdgeTop & extendedLayoutIncludesOpaqueBars 100% untouched so Zalo's
+            // opaque blue UXNavigationBar never shifts or adds any top gap; add ONLY UIRectEdgeBottom!
+            UIRectEdge baseEdges = savedEdges ? (UIRectEdge)savedEdges.unsignedIntegerValue : rootVC.edgesForExtendedLayout;
+            UIRectEdge desiredEdges = baseEdges | UIRectEdgeBottom;
+            if (rootVC.edgesForExtendedLayout != desiredEdges) {
+                rootVC.edgesForExtendedLayout = desiredEdges;
+            }
+
+            if (rootVC.isViewLoaded) {
+                UINavigationController *nav = rootVC.navigationController;
+                BOOL isTopOfNav = (!nav || nav.topViewController == rootVC);
+                if (isTopOfNav && rootVC.view.superview) {
+                    CGRect vf = rootVC.view.frame;
+                    CGFloat targetH = rootVC.view.superview.bounds.size.height - vf.origin.y;
+                    if (targetH > 120.0 && vf.size.height < targetH - 0.5 && vf.size.height > targetH - 135.0) {
+                        vf.size.height = targetH;
+                        rootVC.view.frame = vf;
+                        [rootVC.view setNeedsLayout];
+                    }
+                }
+
+                // Tab "Cá nhân" (ZSTabMeViewController): cancel ONLY bottom safeAreaInset (including
+                // when safeAreaInsets.bottom jumps from 34pt -> 83pt after popping back from Settings!)
+                // so FZIContainerView extends seamlessly all the way to the screen bottom with zero slab.
+                if (@available(iOS 11.0, *)) {
+                    if (ZLModIsZInstantSafeAreaPinnedVC(rootVC)) {
+                        if (!savedSafeAdd) {
+                            objc_setAssociatedObject(rootVC, kZLModSavedSafeAddAssocKey,
+                                                     [NSValue valueWithUIEdgeInsets:rootVC.additionalSafeAreaInsets],
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        }
+                        UIEdgeInsets curAdd = rootVC.additionalSafeAreaInsets;
+                        CGFloat rawSystemSafeBottom = rootVC.view.safeAreaInsets.bottom - curAdd.bottom;
+                        if (rawSystemSafeBottom > 1.0) {
+                            CGFloat desiredAddBottom = -rawSystemSafeBottom;
+                            if (fabs(curAdd.bottom - desiredAddBottom) > 0.5) {
+                                UIEdgeInsets newAdd = curAdd;
+                                newAdd.bottom = desiredAddBottom;
+                                rootVC.additionalSafeAreaInsets = newAdd;
+                            }
+                        }
+                        id fzi = ZLModSafeObjectProperty(rootVC, sel_registerName("fziContainerView"));
+                        if ([fzi isKindOfClass:[UIView class]]) {
+                            UIView *fziView = (UIView *)fzi;
+                            if (isTopOfNav && !CGRectEqualToRect(fziView.frame, rootVC.view.bounds)) {
+                                fziView.frame = rootVC.view.bounds;
+                            }
+                            [fziView setNeedsLayout];
+                        }
+                    }
+                }
+
+                ZLModAdjustScrollViewsInRootView(rootVC.view, YES, 0);
+            }
+        } else {
+            if (savedEdges) {
+                rootVC.edgesForExtendedLayout = (UIRectEdge)savedEdges.unsignedIntegerValue;
+                objc_setAssociatedObject(rootVC, kZLModSavedEdgesAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             if (@available(iOS 11.0, *)) {
-                if (ZLModIsZInstantSafeAreaPinnedVC(rootVC)) {
-                    if (!savedSafeAdd) {
-                        objc_setAssociatedObject(rootVC, kZLModSavedSafeAddAssocKey,
-                                                 [NSValue valueWithUIEdgeInsets:rootVC.additionalSafeAreaInsets],
-                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    }
-                    UIEdgeInsets curAdd = rootVC.additionalSafeAreaInsets;
-                    UIEdgeInsets newAdd = curAdd;
-                    BOOL changed = NO;
-
-                    // Fix 1 (Top): When UIDesignRequiresCompatibility is removed, iOS 26 can report
-                    // safeAreaInsets.top ≈ 92pt even when rootVC.view.frame.origin.y is already
-                    // positioned below the opaque 103pt blue header — causing a 92pt gray top gap!
-                    CGFloat rawSystemSafeTop = rootVC.view.safeAreaInsets.top - curAdd.top;
-                    if (rootVC.view.frame.origin.y > 40.0 && rawSystemSafeTop > 1.0) {
-                        CGFloat desiredAddTop = -rawSystemSafeTop;
-                        if (fabs(curAdd.top - desiredAddTop) > 0.5) {
-                            newAdd.top = desiredAddTop;
-                            changed = YES;
-                        }
-                    }
-
-                    // Fix 2 (Bottom): Zero effective bottom safeAreaInset so ZInstant cards extend
-                    // seamlessly behind the transparent glass Tab Bar all the way to screen bottom.
-                    CGFloat rawSystemSafeBottom = rootVC.view.safeAreaInsets.bottom - curAdd.bottom;
-                    if (rawSystemSafeBottom > 1.0) {
-                        CGFloat desiredAddBottom = -rawSystemSafeBottom;
-                        if (fabs(curAdd.bottom - desiredAddBottom) > 0.5) {
-                            newAdd.bottom = desiredAddBottom;
-                            changed = YES;
-                        }
-                    }
-
-                    if (changed) {
-                        rootVC.additionalSafeAreaInsets = newAdd;
-                    }
+                if (savedSafeAdd) {
+                    rootVC.additionalSafeAreaInsets = [savedSafeAdd UIEdgeInsetsValue];
+                    objc_setAssociatedObject(rootVC, kZLModSavedSafeAddAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
             }
-
-            ZLModAdjustScrollViewsInRootView(rootVC.view, YES, 0);
-        }
-    } else {
-        if (savedEdges) {
-            rootVC.edgesForExtendedLayout = (UIRectEdge)savedEdges.unsignedIntegerValue;
-            objc_setAssociatedObject(rootVC, kZLModSavedEdgesAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (savedOpaque) {
-            rootVC.extendedLayoutIncludesOpaqueBars = savedOpaque.boolValue;
-            objc_setAssociatedObject(rootVC, kZLModSavedOpaqueAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (@available(iOS 11.0, *)) {
-            if (savedSafeAdd) {
-                rootVC.additionalSafeAreaInsets = [savedSafeAdd UIEdgeInsetsValue];
-                objc_setAssociatedObject(rootVC, kZLModSavedSafeAddAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (rootVC.isViewLoaded) {
+                ZLModAdjustScrollViewsInRootView(rootVC.view, NO, 0);
+                id fzi = ZLModSafeObjectProperty(rootVC, sel_registerName("fziContainerView"));
+                if ([fzi isKindOfClass:[UIView class]]) {
+                    [(UIView *)fzi setNeedsLayout];
+                }
+                [rootVC.view setNeedsLayout];
             }
         }
-        if (rootVC.isViewLoaded) {
-            ZLModAdjustScrollViewsInRootView(rootVC.view, NO, 0);
-            [rootVC.view setNeedsLayout];
-        }
+    } @finally {
+        gInTabMeSafeAreaSync = NO;
     }
 }
 
@@ -1277,7 +1133,6 @@ static void ZLModExpandTabContentUnderflow(UIViewController *tabVC, UITabBar *ba
     if (![tabVC isKindOfClass:[UITabBarController class]]) return;
     for (UIViewController *child in ((UITabBarController *)tabVC).viewControllers) {
         UIViewController *rootVC = child;
-        BOOL onRootScreen = YES;
         if ([child isKindOfClass:[UINavigationController class]]) {
             UINavigationController *nav = (UINavigationController *)child;
             if (enabled && nav.isViewLoaded) {
@@ -1288,14 +1143,13 @@ static void ZLModExpandTabContentUnderflow(UIViewController *tabVC, UITabBar *ba
                 ZLModExpandContainerViewsToFullHeight(nav.view, bar, fullBounds.size.height, 0);
             }
             rootVC = nav.viewControllers.firstObject;
-            onRootScreen = (nav.viewControllers.count == 1);
         }
         if (!rootVC) continue;
-        ZLModSyncSingleRootTabVCUnderflow(rootVC, onRootScreen, enabled);
+        ZLModSyncSingleRootTabVCUnderflow(rootVC, enabled);
     }
 }
 
-#pragma mark - Apply, Sync & Clean Restore
+#pragma mark - Apply, Sync & Instant Clean Restore to Stock Zalo TabBar
 
 static BOOL gApplying = NO;
 
@@ -1305,14 +1159,6 @@ static void ZLModGlassSyncGeometryOnly(BOOL animated) {
     UIViewController *tabVC = [gTabBarController isKindOfClass:[UIViewController class]]
         ? (UIViewController *)gTabBarController
         : nil;
-
-    if (ZLModBarSupportsGenuineAppleLiquidGlass()) {
-        UIView *staleBackdrop = [bar viewWithTag:kZLModGlassBackdropTag];
-        if (staleBackdrop) [staleBackdrop removeFromSuperview];
-        ZLModSyncNativeTabItemsForLiquidGlass(bar);
-        if (tabVC) ZLModExpandTabContentUnderflow(tabVC, bar, YES);
-        return;
-    }
 
     ZLModSetNativeTabSubviewsSuppressed(bar, YES);
     if (tabVC) ZLModExpandTabContentUnderflow(tabVC, bar, YES);
@@ -1337,7 +1183,12 @@ static void ZLModGlassRemove(void) {
             UIView *backdrop = [bar viewWithTag:kZLModGlassBackdropTag];
             if (backdrop) [backdrop removeFromSuperview];
             ZLModSetNativeTabSubviewsSuppressed(bar, NO);
-            ZLModRestoreTabItemsFromNativeGlass(bar);
+
+            BOOL isDark = (bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+            UIColor *stockBarBg = isDark
+                ? [UIColor colorWithRed:0.11 green:0.11 blue:0.12 alpha:1.0]
+                : [UIColor whiteColor];
+
             if (gSavedAppearanceValid) {
                 bar.translucent = gSavedTranslucent;
                 bar.clipsToBounds = gSavedClipsToBounds;
@@ -1346,23 +1197,47 @@ static void ZLModGlassRemove(void) {
                 bar.unselectedItemTintColor = gSavedUnselectedTintColor;
                 bar.backgroundImage = gSavedBackgroundImage;
                 bar.shadowImage = gSavedShadowImage;
-                bar.barTintColor = gSavedBarTintColor;
-                bar.backgroundColor = gSavedBackgroundColor;
-                if (gSavedStandard) bar.standardAppearance = gSavedStandard;
-                bar.scrollEdgeAppearance = gSavedScrollEdge;
-            }
-            if (tabVC) {
-                ZLModExpandTabContentUnderflow(tabVC, bar, NO);
-                SEL frameSel = sel_registerName("updateTabbarFrame");
-                if ([tabVC respondsToSelector:frameSel]) {
-                    ((ZLModV0)objc_msgSend)(tabVC, frameSel);
+                bar.barTintColor = gSavedBarTintColor ?: stockBarBg;
+                bar.backgroundColor = gSavedBackgroundColor ?: stockBarBg;
+                if (gSavedStandard && (gSavedStandard.backgroundEffect != nil ||
+                                       gSavedStandard.backgroundColor != nil ||
+                                       gSavedStandard.backgroundImage != nil)) {
+                    bar.standardAppearance = gSavedStandard;
+                    if (@available(iOS 15.0, *)) {
+                        bar.scrollEdgeAppearance = gSavedScrollEdge ?: gSavedStandard;
+                    }
+                } else {
+                    UITabBarAppearance *opaqueApp = [[UITabBarAppearance alloc] init];
+                    [opaqueApp configureWithOpaqueBackground];
+                    opaqueApp.backgroundColor = stockBarBg;
+                    bar.standardAppearance = opaqueApp;
+                    if (@available(iOS 15.0, *)) {
+                        bar.scrollEdgeAppearance = opaqueApp;
+                    }
                 }
-                [tabVC.view setNeedsLayout];
+            } else {
+                bar.translucent = NO;
+                bar.backgroundImage = nil;
+                bar.shadowImage = nil;
+                bar.barTintColor = stockBarBg;
+                bar.backgroundColor = stockBarBg;
+                UITabBarAppearance *opaqueApp = [[UITabBarAppearance alloc] init];
+                [opaqueApp configureWithOpaqueBackground];
+                opaqueApp.backgroundColor = stockBarBg;
+                bar.standardAppearance = opaqueApp;
+                if (@available(iOS 15.0, *)) {
+                    bar.scrollEdgeAppearance = opaqueApp;
+                }
             }
+
             Class procCls = NSClassFromString(@"ZTabbarProcessor");
             SEL sharedSel = sel_registerName("sharedInstance");
             if (procCls && [procCls respondsToSelector:sharedSel]) {
                 id proc = ((id (*)(id, SEL))objc_msgSend)(procCls, sharedSel);
+                SEL defThemeSel = sel_registerName("updateDefaultThemeTabbar");
+                if (proc && [proc respondsToSelector:defThemeSel]) {
+                    ((ZLModV0)objc_msgSend)(proc, defThemeSel);
+                }
                 SEL updateSel = sel_registerName("updateThemeTabbar");
                 if (proc && [proc respondsToSelector:updateSel]) {
                     ((ZLModV0)objc_msgSend)(proc, updateSel);
@@ -1372,8 +1247,21 @@ static void ZLModGlassRemove(void) {
                     ((ZLModV0)objc_msgSend)(proc, badgeSel);
                 }
             }
+
+            if (tabVC) {
+                ZLModExpandTabContentUnderflow(tabVC, bar, NO);
+                SEL frameSel = sel_registerName("updateTabbarFrame");
+                if ([tabVC respondsToSelector:frameSel]) {
+                    ((ZLModV0)objc_msgSend)(tabVC, frameSel);
+                }
+                [tabVC.view setNeedsLayout];
+                [tabVC.view layoutIfNeeded];
+            }
+
+            ZLModSetNativeTabSubviewsSuppressed(bar, NO);
             [bar setNeedsLayout];
-            ZLMOD_LOG(@"glass appearance restored");
+            [bar layoutIfNeeded];
+            ZLMOD_LOG(@"stock Zalo TabBar restored");
         }
         gSavedStandard = nil;
         gSavedScrollEdge = nil;
@@ -1423,38 +1311,6 @@ static void ZLModGlassApply(void) {
             ? (UIViewController *)gTabBarController
             : nil;
 
-        // Engine 1: Genuine Apple iOS 26+ Liquid Glass UITabBar
-        if (ZLModBarSupportsGenuineAppleLiquidGlass()) {
-            UIView *staleBackdrop = [bar viewWithTag:kZLModGlassBackdropTag];
-            if (staleBackdrop) [staleBackdrop removeFromSuperview];
-            ZLModSetNativeTabSubviewsSuppressed(bar, NO);
-
-            bar.translucent = YES;
-            bar.clipsToBounds = NO;
-            bar.backgroundImage = nil;
-            bar.shadowImage = nil;
-            bar.barTintColor = nil;
-            bar.backgroundColor = nil;
-            bar.itemPositioning = UITabBarItemPositioningAutomatic;
-
-            UITabBarAppearance *nativeGlassApp = [[UITabBarAppearance alloc] init];
-            [nativeGlassApp configureWithDefaultBackground];
-            bar.standardAppearance = nativeGlassApp;
-            if (@available(iOS 15.0, *)) {
-                bar.scrollEdgeAppearance = nil;
-            }
-
-            ZLModSyncNativeTabItemsForLiquidGlass(bar);
-            if (tabVC) {
-                ZLModExpandTabContentUnderflow(tabVC, bar, YES);
-                [tabVC.view setNeedsLayout];
-            }
-            [bar setNeedsLayout];
-            ZLMOD_LOG(@"genuine Apple iOS 26+ UITabBar Liquid Glass applied");
-            return;
-        }
-
-        // Engine 2: Floating Crystal-Clear Capsule TabBar for iOS < 26 (iOS 15–18)
         UIImage *emptyImg = [[UIImage alloc] init];
         bar.translucent = YES;
         bar.clipsToBounds = NO;
@@ -1476,6 +1332,7 @@ static void ZLModGlassApply(void) {
 
         ZLModSetNativeTabSubviewsSuppressed(bar, YES);
         if (tabVC) {
+            [tabVC.view setNeedsLayout];
             ZLModExpandTabContentUnderflow(tabVC, bar, YES);
         }
 
@@ -1488,7 +1345,7 @@ static void ZLModGlassApply(void) {
             [bar bringSubviewToFront:backdrop];
         }
         [backdrop syncWithTabBar:bar tabBarController:tabVC animated:NO];
-        ZLMOD_LOG(@"fallback floating glass capsule applied (iOS < 26)");
+        ZLMOD_LOG(@"Liquid Glass TabBar applied (%@)", ZLModGlassMaterialDescription());
     } @catch (__unused NSException *e) {
     } @finally {
         gApplying = NO;
@@ -1520,41 +1377,29 @@ void ZLModGlassInstall(void) {
 
     NSUInteger hooks = 0;
 
-    // 1. NavigationBar guard for iOS 26+
-    Class uxNavBarCls = NSClassFromString(@"UXNavigationBar");
-    SEL navLayoutSel = sel_registerName("layoutSubviews");
-    if (uxNavBarCls && ZLModClassHasInstanceMethod(uxNavBarCls, navLayoutSel)) {
-        IMP origNavLayout = class_getMethodImplementation(uxNavBarCls, navLayoutSel);
-        if (ZLModReplaceMethod(uxNavBarCls, navLayoutSel, 0, "v", ^(UINavigationBar *selfBar) {
-            if (origNavLayout) ((ZLModV0)origNavLayout)(selfBar, navLayoutSel);
-            ZLModGuardNavigationBarItems(selfBar);
-        })) {
-            hooks++;
-        }
-    }
-
-    Class globalUICls = NSClassFromString(@"GlobalUI");
-    SEL defaultNavColorSel = sel_registerName("setDefaultColorForNavigationBar:viewControllerType:");
-    if (globalUICls && ZLModClassHasClassMethod(globalUICls, defaultNavColorSel)) {
-        IMP origDefaultNavColor = method_getImplementation(class_getClassMethod(globalUICls, defaultNavColorSel));
-        if (ZLModReplaceClassMethod(globalUICls, defaultNavColorSel, 2, "v", ^(id selfCls, UINavigationBar *navBar, NSInteger vcType) {
-            if (origDefaultNavColor) ((ZLModV2ObjInt)origDefaultNavColor)(selfCls, defaultNavColorSel, navBar, vcType);
-            ZLModSyncOpaqueNavigationBarAppearanceIfNeeded(navBar);
-        })) {
-            hooks++;
-        }
-    }
-
-    // 2. ZSTabMeViewController hooks (fixes both top gap & bottom slab on Tab "Cá nhân")
+    // 1. Complete ZSTabMeViewController lifecycle + safe-area + ZInstant hooks (eliminates Tab "Cá nhân" bar!)
     Class tabMeCls = NSClassFromString(@"ZSTabMeViewController");
     if (tabMeCls) {
-        SEL tabMeAppearSel = sel_registerName("viewWillAppear:");
-        if (ZLModClassHasInstanceMethod(tabMeCls, tabMeAppearSel)) {
-            IMP origTabMeAppear = class_getMethodImplementation(tabMeCls, tabMeAppearSel);
-            if (ZLModReplaceMethod(tabMeCls, tabMeAppearSel, 1, "v", ^(UIViewController *selfVC, BOOL animated) {
-                if (origTabMeAppear) ((ZLModV1Bool)origTabMeAppear)(selfVC, tabMeAppearSel, animated);
-                if (ZLModIsGlassEnabled() && ZLModIsRootTabContentViewController(selfVC)) {
-                    ZLModSyncSingleRootTabVCUnderflow(selfVC, YES, YES);
+        SEL tabMeWillAppearSel = sel_registerName("viewWillAppear:");
+        if (ZLModClassHasInstanceMethod(tabMeCls, tabMeWillAppearSel)) {
+            IMP origWillAppear = class_getMethodImplementation(tabMeCls, tabMeWillAppearSel);
+            if (ZLModReplaceMethod(tabMeCls, tabMeWillAppearSel, 1, "v", ^(UIViewController *selfVC, BOOL animated) {
+                if (origWillAppear) ((ZLModV1Bool)origWillAppear)(selfVC, tabMeWillAppearSel, animated);
+                if (ZLModIsRootTabContentViewController(selfVC)) {
+                    ZLModSyncSingleRootTabVCUnderflow(selfVC, ZLModIsGlassEnabled());
+                }
+            })) {
+                hooks++;
+            }
+        }
+
+        SEL tabMeDidAppearSel = sel_registerName("viewDidAppear:");
+        if (ZLModClassHasInstanceMethod(tabMeCls, tabMeDidAppearSel)) {
+            IMP origDidAppear = class_getMethodImplementation(tabMeCls, tabMeDidAppearSel);
+            if (ZLModReplaceMethod(tabMeCls, tabMeDidAppearSel, 1, "v", ^(UIViewController *selfVC, BOOL animated) {
+                if (origDidAppear) ((ZLModV1Bool)origDidAppear)(selfVC, tabMeDidAppearSel, animated);
+                if (ZLModIsRootTabContentViewController(selfVC)) {
+                    ZLModSyncSingleRootTabVCUnderflow(selfVC, ZLModIsGlassEnabled());
                 }
             })) {
                 hooks++;
@@ -1567,73 +1412,64 @@ void ZLModGlassInstall(void) {
             if (ZLModReplaceMethod(tabMeCls, tabMeLayoutSel, 0, "v", ^(UIViewController *selfVC) {
                 if (origTabMeLayout) ((ZLModV0)origTabMeLayout)(selfVC, tabMeLayoutSel);
                 if (ZLModIsGlassEnabled() && ZLModIsRootTabContentViewController(selfVC)) {
-                    ZLModSyncSingleRootTabVCUnderflow(selfVC, YES, YES);
+                    ZLModSyncSingleRootTabVCUnderflow(selfVC, YES);
                 }
             })) {
                 hooks++;
             }
         }
+
+        SEL fziLayoutSel = sel_registerName("fziTabMeContainerView:didLayout:");
+        if (ZLModClassHasInstanceMethod(tabMeCls, fziLayoutSel)) {
+            IMP origFziLayout = class_getMethodImplementation(tabMeCls, fziLayoutSel);
+            if (ZLModReplaceMethod(tabMeCls, fziLayoutSel, 2, "v", ^(UIViewController *selfVC, id container, id info) {
+                if (origFziLayout) ((ZLModV2Obj)origFziLayout)(selfVC, fziLayoutSel, container, info);
+                if (ZLModIsGlassEnabled() && ZLModIsRootTabContentViewController(selfVC)) {
+                    ZLModSyncSingleRootTabVCUnderflow(selfVC, YES);
+                }
+            })) {
+                hooks++;
+            }
+        }
+
+        // Catch safeAreaInsets.bottom jumping from 34pt -> 83pt right after popping back from Settings!
+        SEL safeChangedSel = @selector(viewSafeAreaInsetsDidChange);
+        Method safeMethod = class_getInstanceMethod(tabMeCls, safeChangedSel);
+        if (safeMethod) {
+            IMP origSafe = method_getImplementation(safeMethod);
+            const char *safeEnc = method_getTypeEncoding(safeMethod);
+            IMP newSafe = imp_implementationWithBlock(^(UIViewController *selfVC) {
+                if (origSafe) ((ZLModV0)origSafe)(selfVC, safeChangedSel);
+                if (ZLModIsGlassEnabled() && ZLModIsRootTabContentViewController(selfVC)) {
+                    ZLModSyncSingleRootTabVCUnderflow(selfVC, YES);
+                }
+            });
+            if (newSafe && safeEnc) {
+                if (!class_addMethod(tabMeCls, safeChangedSel, newSafe, safeEnc)) {
+                    method_setImplementation(safeMethod, newSafe);
+                }
+                hooks++;
+            }
+        }
     }
 
-    // 3. UITabBar & UITabBarItem hooks
+    // 2. UITabBar hit-testing & UITabBarItem real badge capture
     SEL ptInsideSel = @selector(pointInside:withEvent:);
     Method ptMethod = class_getInstanceMethod([UITabBar class], ptInsideSel);
     if (ptMethod) {
         IMP origPtInside = method_getImplementation(ptMethod);
         const char *ptEnc = method_getTypeEncoding(ptMethod);
         IMP newPtInside = imp_implementationWithBlock(^BOOL(UITabBar *selfBar, CGPoint point, UIEvent *event) {
-            if (selfBar == gStyledBar && ZLModIsGlassEnabled() && !ZLModBarSupportsGenuineAppleLiquidGlass()) {
+            if (selfBar == gStyledBar && ZLModIsGlassEnabled()) {
                 UIView *backdrop = [selfBar viewWithTag:kZLModGlassBackdropTag];
                 if ([backdrop isKindOfClass:[ZLModGlassBackdropView class]]) {
-                    return CGRectContainsPoint(((ZLModGlassBackdropView *)backdrop).capsuleFrame, point);
+                    return CGRectContainsPoint(CGRectInset(((ZLModGlassBackdropView *)backdrop).capsuleFrame, -6.0, -8.0), point);
                 }
             }
             return origPtInside ? ((ZLModPointInsideFn)origPtInside)(selfBar, ptInsideSel, point, event) : NO;
         });
         if (newPtInside && ptEnc) {
             class_replaceMethod([UITabBar class], ptInsideSel, newPtInside, ptEnc);
-        }
-    }
-
-    SEL itemPosSel = @selector(setItemPositioning:);
-    Method itemPosMethod = class_getInstanceMethod([UITabBar class], itemPosSel);
-    if (itemPosMethod) {
-        IMP origItemPos = method_getImplementation(itemPosMethod);
-        const char *itemPosEnc = method_getTypeEncoding(itemPosMethod);
-        IMP newItemPos = imp_implementationWithBlock(^(UITabBar *selfBar, UITabBarItemPositioning pos) {
-            if (selfBar == gStyledBar && ZLModIsGenuineAppleGlassActive()) {
-                pos = UITabBarItemPositioningAutomatic;
-            }
-            if (origItemPos) ((ZLModV1Int)origItemPos)(selfBar, itemPosSel, (NSInteger)pos);
-        });
-        if (newItemPos && itemPosEnc) {
-            class_replaceMethod([UITabBar class], itemPosSel, newItemPos, itemPosEnc);
-        }
-    }
-
-    SEL applyBgSel = sel_registerName("_applyBackgroundWithImage:applicant:animated:");
-    if (ZLModClassHasInstanceMethod([UITabBar class], applyBgSel)) {
-        IMP origApplyBg = class_getMethodImplementation([UITabBar class], applyBgSel);
-        if (ZLModReplaceMethod([UITabBar class], applyBgSel, 3, "v", ^(UITabBar *selfBar, id img, id applicant, BOOL animated) {
-            if (selfBar == gStyledBar && ZLModIsGenuineAppleGlassActive()) {
-                return;
-            }
-            if (origApplyBg) ((ZLModV3ObjObjBool)origApplyBg)(selfBar, applyBgSel, img, applicant, animated);
-        })) {
-            hooks++;
-        }
-    }
-
-    SEL hideOldBadgeSel = sel_registerName("hideOldBadgeView");
-    if (ZLModClassHasInstanceMethod([UITabBar class], hideOldBadgeSel)) {
-        IMP origHideBadge = class_getMethodImplementation([UITabBar class], hideOldBadgeSel);
-        if (ZLModReplaceMethod([UITabBar class], hideOldBadgeSel, 0, "v", ^(UITabBar *selfBar) {
-            if (selfBar == gStyledBar && ZLModIsGenuineAppleGlassActive()) {
-                return;
-            }
-            if (origHideBadge) ((ZLModV0)origHideBadge)(selfBar, hideOldBadgeSel);
-        })) {
-            hooks++;
         }
     }
 
@@ -1646,36 +1482,16 @@ void ZLModGlassInstall(void) {
                                      [badgeValue isKindOfClass:[NSString class]] ? [badgeValue copy] : nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(selfItem, kZLModSavedRealBadgeTypeKey, @(badgeType), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-            if (ZLModIsGenuineAppleGlassActive()) {
-                SEL setTypeSel = sel_registerName("setZBadgeType:");
-                if ([selfItem respondsToSelector:setTypeSel]) {
-                    ((void (*)(id, SEL, int))objc_msgSend)(selfItem, setTypeSel, badgeType);
-                }
-                ZLModApplyNativeGlassToTabItem(selfItem);
-                return;
-            }
             if (origIphoneBadge) ((ZLModV3ObjObjInt)origIphoneBadge)(selfItem, iphoneBadgeSel, uiInfo, badgeValue, badgeType);
-        })) {
-            hooks++;
-        }
-    }
-
-    // 4. ZaloTabBarViewController lifecycle & frame hooks
-    SEL updateFrameSel = sel_registerName("updateTabbarFrame");
-    if (ZLModClassHasInstanceMethod(tabCls, updateFrameSel)) {
-        IMP origUpdateFrame = class_getMethodImplementation(tabCls, updateFrameSel);
-        if (ZLModReplaceMethod(tabCls, updateFrameSel, 0, "v", ^(id selfObj) {
-            gTabBarController = selfObj;
-            if (ZLModIsGenuineAppleGlassActive()) {
-                return;
+            if (!gApplying && ZLModIsGlassEnabled()) {
+                dispatch_async(dispatch_get_main_queue(), ^{ ZLModGlassSyncGeometryOnly(NO); });
             }
-            if (origUpdateFrame) ((ZLModV0)origUpdateFrame)(selfObj, updateFrameSel);
         })) {
             hooks++;
         }
     }
 
+    // 3. ZaloTabBarViewController lifecycle & geometry hooks
     SEL appearSel = sel_registerName("viewDidAppear:");
     if (ZLModClassHasInstanceMethod(tabCls, appearSel)) {
         IMP appearOrig = class_getMethodImplementation(tabCls, appearSel);
@@ -1684,6 +1500,8 @@ void ZLModGlassInstall(void) {
             gTabBarController = selfObj;
             if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
                 dispatch_async(dispatch_get_main_queue(), ^{ ZLModGlassApply(); });
+            } else if (gStyledBar != nil) {
+                dispatch_async(dispatch_get_main_queue(), ^{ ZLModGlassRemove(); });
             }
         })) {
             hooks++;
@@ -1699,6 +1517,8 @@ void ZLModGlassInstall(void) {
             gTabBarController = selfObj;
             if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
                 ZLModGlassSyncGeometryOnly(NO);
+            } else if (gStyledBar != nil) {
+                ZLModGlassRemove();
             }
         })) {
             hooks++;
@@ -1725,7 +1545,7 @@ void ZLModGlassInstall(void) {
     if (ZLModClassHasInstanceMethod(tabCls, setIdxSel)) {
         IMP setIdxOrig = class_getMethodImplementation(tabCls, setIdxSel);
         if (ZLModReplaceMethod(tabCls, setIdxSel, 1, "v", ^(id selfObj, NSUInteger idx) {
-            if (setIdxOrig) ((ZLModV1UInt)setIdxOrig)(selfObj, setIdxSel, idx);
+            if (setIdxOrig) ((void (*)(id, SEL, NSUInteger))setIdxOrig)(selfObj, setIdxSel, idx);
             gTabBarController = selfObj;
             if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -1741,7 +1561,7 @@ void ZLModGlassInstall(void) {
     if (ZLModClassHasInstanceMethod(tabCls, changeIdxSel)) {
         IMP changeIdxOrig = class_getMethodImplementation(tabCls, changeIdxSel);
         if (ZLModReplaceMethod(tabCls, changeIdxSel, 1, "v", ^(id selfObj, NSUInteger idx) {
-            if (changeIdxOrig) ((ZLModV1UInt)changeIdxOrig)(selfObj, changeIdxSel, idx);
+            if (changeIdxOrig) ((void (*)(id, SEL, NSUInteger))changeIdxOrig)(selfObj, changeIdxSel, idx);
             gTabBarController = selfObj;
             if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -1781,32 +1601,9 @@ void ZLModGlassInstall(void) {
         }
     }
 
-    // 5. ZTabbarProcessor hooks
+    // 4. ZTabbarProcessor hooks
     Class procCls = NSClassFromString(@"ZTabbarProcessor");
     if (procCls) {
-        SEL updateBtnSel = sel_registerName("updateTabbarItemButton:withIconImage:withIconSelImage:atIndex:");
-        if (ZLModClassHasInstanceMethod(procCls, updateBtnSel)) {
-            IMP origUpdateBtn = class_getMethodImplementation(procCls, updateBtnSel);
-            if (ZLModReplaceMethod(procCls, updateBtnSel, 4, "v", ^(id selfObj, id title, id iconImg, id iconSelImg, NSUInteger idx) {
-                if (origUpdateBtn) ((ZLModV4ObjObjObjUInt)origUpdateBtn)(selfObj, updateBtnSel, title, iconImg, iconSelImg, idx);
-                if (ZLModIsGenuineAppleGlassActive()) {
-                    UITabBar *bar = gStyledBar ?: ZLModLocateZaloTabBar();
-                    if (bar && idx < bar.items.count) {
-                        UITabBarItem *item = bar.items[idx];
-                        if ([iconImg isKindOfClass:[UIImage class]]) {
-                            objc_setAssociatedObject(item, kZLModSavedOrigImageKey, iconImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        }
-                        if ([iconSelImg isKindOfClass:[UIImage class]]) {
-                            objc_setAssociatedObject(item, kZLModSavedOrigSelImageKey, iconSelImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        }
-                        ZLModApplyNativeGlassToTabItem(item);
-                    }
-                }
-            })) {
-                hooks++;
-            }
-        }
-
         SEL themeSel = sel_registerName("updateThemeTabbar");
         if (ZLModClassHasInstanceMethod(procCls, themeSel)) {
             IMP themeOrig = class_getMethodImplementation(procCls, themeSel);
