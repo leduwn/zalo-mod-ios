@@ -10,7 +10,7 @@
 #import <objc/message.h>
 
 #define ZLMOD_VERSION @"4.0"
-#define ZLMOD_BUILD   @"Build 18"
+#define ZLMOD_BUILD   @"Build 19"
 #define ZLMOD_AUTHOR  @"Duwn"
 
 /** Appends a redacted, formatted line to the ring buffer and <Documents>/ZLMod.log (plus App Group fallback). */
@@ -52,6 +52,10 @@ extern NSString *const kZLModRestoreProfileMusic; // zlmod.features.profileMusic
 extern NSString *const kZLModRestoreGDrive;       // zlmod.features.gdriveBackup
 extern NSString *const kZLModRestoreMoreTab;      // zlmod.features.moreTab
 extern NSString *const kZLModAutoHDPhoto;         // zlmod.media.autoHDPhoto
+extern NSString *const kZLModAutoOriginalPhoto;   // zlmod.media.autoOriginalPhoto
+extern NSString *const kZLModAutoHDVideo;         // zlmod.media.autoHDVideo
+extern NSString *const kZLModRaiseUploadLimit;    // zlmod.media.raiseUploadLimit
+extern NSString *const kZLModUnlockE2EE;          // zlmod.privacy.unlockE2EE
 extern NSString *const kZLModAntiRecall;          // zlmod.messaging.antiRecall
 extern NSString *const kZLModAntiRecallIgnoreSelf;    // zlmod.messaging.antiRecallIgnoreSelf
 extern NSString *const kZLModAntiRecallCompactBadge;  // zlmod.messaging.antiRecallCompact

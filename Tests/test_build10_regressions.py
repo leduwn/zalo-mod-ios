@@ -95,6 +95,10 @@ class Build10RegressionTests(unittest.TestCase):
         self.assertIn("tabBar:didSelectItem:", glass)
         self.assertIn("UIGlassEffect", glass)
         self.assertIn("liftedDropletView", glass)
+        self.assertIn("ZLModLiquidLensView", glass)
+        self.assertIn("capsuleShadowView", glass)
+        self.assertNotIn("UIVisualEffectView *liftedDropletView", glass)
+        self.assertNotIn("_shadowContainer.transform = CGAffineTransformMakeScale", glass)
         self.assertIn("bottomEdgeEffect", glass)
         self.assertIn("ZSTabMeViewController", glass)
         self.assertIn("additionalSafeAreaInsets", glass)
@@ -148,7 +152,23 @@ class Build10RegressionTests(unittest.TestCase):
         compat = (SOURCES / "ZLModCompatibility.m").read_text(encoding="utf-8")
         compat_json = (ROOT / "Resources" / "compatibility.json").read_text(encoding="utf-8")
 
-        for sym in ("kZLModAutoHDPhoto", "UXMediaPickerUnities", "getSavedPickerQuality", "changePickerQuality:fromEntrypoint:"):
+        for sym in (
+            "kZLModAutoHDPhoto",
+            "kZLModAutoOriginalPhoto",
+            "kZLModAutoHDVideo",
+            "kZLModRaiseUploadLimit",
+            "kZLModUnlockE2EE",
+            "ZCFPickerConfig",
+            "enableOriginalPicker",
+            "canSendOriginal",
+            "canUploadOriginalQuality",
+            "enableShowOriginalPhoto",
+            "enableVideoHD",
+            "isEnableE2ee",
+            "UXMediaPickerUnities",
+            "getSavedPickerQuality",
+            "changePickerQuality:fromEntrypoint:",
+        ):
             self.assertIn(sym, features)
         for sym in ("ZLModChatWallpaperManager", "BaseChatTVC", "applyBackGround:", "kZLModChatWallpaperDim"):
             self.assertIn(sym, theme)
@@ -158,6 +178,7 @@ class Build10RegressionTests(unittest.TestCase):
             self.assertIn(sym, anti)
         self.assertIn("ZLModCoreHostAnchorsPresent", compat)
         self.assertIn("261102", compat_json)
+        self.assertIn("261201", compat_json)
 
     def test_all_anchors_exist_in_local_zalo_binary_if_present(self):
         if not BINARY.is_file():

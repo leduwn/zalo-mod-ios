@@ -1,10 +1,16 @@
-// language: Objective-C, file: ZLModFeatures.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.x, arm64)
-// Feature restoration & media quality defaults verified against Zalo Mach-O binaries:
+// language: Objective-C, file: ZLModFeatures.m, target: iOS 15.1+ (Zalo 26.10.x – 26.12.x, arm64)
+// Feature restoration, Original Photo / HD Video quality & E2EE unlocks verified against Zalo Mach-O:
 //   - Profile Music: kProfileMusicSetting / profile_music / features@profile_music / enable_rbt
 //   - Google Drive Backup: __basicBackupGDriveSectionZInstantData <-> _basicBackupGDriveSectionZInstantData
 //   - More Tab: enable_tabmore
-//   - Auto HD Photo Default: +[UXMediaPickerUnities getSavedPickerQuality] -> 1 ('HD') &
-//     -[UXChatPickerViewController viewDidLoad] -> changePickerQuality:1 fromEntrypoint:nil
+//   - Auto Original Photo (pickerQuality = 2) & Auto HD Photo (pickerQuality = 1):
+//     ZCFPickerConfig (+enableOriginalPicker, +canSendOriginal, +canUploadOriginalQuality, +originalQuality),
+//     CloudFeatureSetting (-enableShowOriginalPhoto), UXMediaPickerUnities (+getSavedPickerQuality,
+//     +getCurrentChatPickerQuality), UXChatPickerViewController & UXChatPickerFullViewController
+//   - Auto HD Video: WorkFeatureSetting (-enableVideoHD) & UXChatPickerViewController (-pickerHDVideo)
+//   - Raise Upload Limit: ZCFPickerConfig (+limitOriginalPhotoSize, +limitOriginalPhotoDimension) &
+//     ZAAssetsItem (-getMaxSendingDuration:isHighQuality:)
+//   - E2EE Unlock: E2EEChatFlowManager (-isEnableE2ee, -isEnableE2eeSingle, -isEnableE2eeGroup)
 
 #import "ZLMod.h"
 
@@ -147,28 +153,155 @@ static void ZLModApplyMoreTabState(void) {
     }
 }
 
-#pragma mark - Auto HD Photo Default
+#pragma mark - Original Photo, Auto HD Photo, HD Video & Upload Limits
 
-static NSUInteger ZLModInstallAutoHDPhotoHooks(void) {
+static NSInteger ZLModPreferredPickerQuality(void) {
+    ZLModPreferences *prefs = [ZLModPreferences shared];
+    if ([prefs boolForKey:kZLModAutoOriginalPhoto]) {
+        return 2; // 2 = 'Original' (verified in PickerQualityButton -updateQuality:)
+    }
+    if ([prefs boolForKey:kZLModAutoHDPhoto]) {
+        return 1; // 1 = 'HD'
+    }
+    return 0;
+}
+
+static NSUInteger ZLModInstallMediaQualityHooks(void) {
     NSUInteger hooked = 0;
 
-    // 1. +[UXMediaPickerUnities getSavedPickerQuality] returns NSInteger (0 = Standard, 1 = HD, 2 = Original).
-    Class unitiesCls = NSClassFromString(@"UXMediaPickerUnities");
-    SEL savedQualSel = sel_registerName("getSavedPickerQuality");
-    if (unitiesCls && ZLModClassHasClassMethod(unitiesCls, savedQualSel)) {
-        IMP origSavedQual = method_getImplementation(class_getClassMethod(unitiesCls, savedQualSel));
-        if (ZLModReplaceClassMethod(unitiesCls, savedQualSel, 0, "qQ", ^NSInteger(id selfCls) {
-            NSInteger val = origSavedQual ? ((NSInteger (*)(id, SEL))origSavedQual)(selfCls, savedQualSel) : 0;
-            if ([[ZLModPreferences shared] boolForKey:kZLModAutoHDPhoto] && val < 1) {
-                return 1; // 1 = 'HD' (verified in PickerQualityButton.updateQuality:)
+    // 1. ZCFPickerConfig class gates for Original Photo (pickerQuality = 2) & Upload Size/Dimension limits
+    Class pickerCfgCls = NSClassFromString(@"ZCFPickerConfig");
+    if (pickerCfgCls) {
+        SEL enableOrigSel = sel_registerName("enableOriginalPicker");
+        if (ZLModClassHasClassMethod(pickerCfgCls, enableOrigSel)) {
+            IMP origImp = method_getImplementation(class_getClassMethod(pickerCfgCls, enableOrigSel));
+            if (ZLModReplaceClassMethod(pickerCfgCls, enableOrigSel, 0, "Bc", ^BOOL(id selfCls) {
+                if ([[ZLModPreferences shared] boolForKey:kZLModAutoOriginalPhoto]) return YES;
+                return origImp ? ((BOOL (*)(id, SEL))origImp)(selfCls, enableOrigSel) : NO;
+            })) {
+                hooked++;
             }
-            return val;
+        }
+
+        SEL canSendOrigSel = sel_registerName("canSendOriginal");
+        if (ZLModClassHasClassMethod(pickerCfgCls, canSendOrigSel)) {
+            IMP origImp = method_getImplementation(class_getClassMethod(pickerCfgCls, canSendOrigSel));
+            if (ZLModReplaceClassMethod(pickerCfgCls, canSendOrigSel, 0, "Bc", ^BOOL(id selfCls) {
+                if ([[ZLModPreferences shared] boolForKey:kZLModAutoOriginalPhoto]) return YES;
+                return origImp ? ((BOOL (*)(id, SEL))origImp)(selfCls, canSendOrigSel) : NO;
+            })) {
+                hooked++;
+            }
+        }
+
+        SEL canUploadOrigSel = sel_registerName("canUploadOriginalQuality");
+        if (ZLModClassHasClassMethod(pickerCfgCls, canUploadOrigSel)) {
+            IMP origImp = method_getImplementation(class_getClassMethod(pickerCfgCls, canUploadOrigSel));
+            if (ZLModReplaceClassMethod(pickerCfgCls, canUploadOrigSel, 0, "Bc", ^BOOL(id selfCls) {
+                if ([[ZLModPreferences shared] boolForKey:kZLModAutoOriginalPhoto]) return YES;
+                return origImp ? ((BOOL (*)(id, SEL))origImp)(selfCls, canUploadOrigSel) : NO;
+            })) {
+                hooked++;
+            }
+        }
+
+        SEL origQualitySel = sel_registerName("originalQuality");
+        if (ZLModClassHasClassMethod(pickerCfgCls, origQualitySel)) {
+            IMP origImp = method_getImplementation(class_getClassMethod(pickerCfgCls, origQualitySel));
+            if (ZLModReplaceClassMethod(pickerCfgCls, origQualitySel, 0, "d", ^double(id selfCls) {
+                if ([[ZLModPreferences shared] boolForKey:kZLModAutoOriginalPhoto]) return 1.0;
+                return origImp ? ((double (*)(id, SEL))origImp)(selfCls, origQualitySel) : 0.92;
+            })) {
+                hooked++;
+            }
+        }
+
+        SEL limitSizeSel = sel_registerName("limitOriginalPhotoSize");
+        if (ZLModClassHasClassMethod(pickerCfgCls, limitSizeSel)) {
+            IMP origImp = method_getImplementation(class_getClassMethod(pickerCfgCls, limitSizeSel));
+            if (ZLModReplaceClassMethod(pickerCfgCls, limitSizeSel, 0, "d", ^double(id selfCls) {
+                double baseVal = origImp ? ((double (*)(id, SEL))origImp)(selfCls, limitSizeSel) : 104857600.0;
+                ZLModPreferences *prefs = [ZLModPreferences shared];
+                if ([prefs boolForKey:kZLModRaiseUploadLimit] || [prefs boolForKey:kZLModAutoOriginalPhoto]) {
+                    return (baseVal < 1073741824.0) ? 1073741824.0 : baseVal; // 1 GB
+                }
+                return baseVal;
+            })) {
+                hooked++;
+            }
+        }
+
+        SEL limitDimSel = sel_registerName("limitOriginalPhotoDimension");
+        if (ZLModClassHasClassMethod(pickerCfgCls, limitDimSel)) {
+            IMP origImp = method_getImplementation(class_getClassMethod(pickerCfgCls, limitDimSel));
+            if (ZLModReplaceClassMethod(pickerCfgCls, limitDimSel, 0, "d", ^double(id selfCls) {
+                double baseVal = origImp ? ((double (*)(id, SEL))origImp)(selfCls, limitDimSel) : 8192.0;
+                ZLModPreferences *prefs = [ZLModPreferences shared];
+                if ([prefs boolForKey:kZLModRaiseUploadLimit] || [prefs boolForKey:kZLModAutoOriginalPhoto]) {
+                    return (baseVal < 16384.0) ? 16384.0 : baseVal;
+                }
+                return baseVal;
+            })) {
+                hooked++;
+            }
+        }
+    }
+
+    // 2. CloudFeatureSetting -enableShowOriginalPhoto (shows 'Original' option in quality picker sheet)
+    Class cloudFeatCls = NSClassFromString(@"CloudFeatureSetting");
+    SEL showOrigSel = sel_registerName("enableShowOriginalPhoto");
+    if (cloudFeatCls && ZLModClassHasInstanceMethod(cloudFeatCls, showOrigSel)) {
+        IMP origShow = class_getMethodImplementation(cloudFeatCls, showOrigSel);
+        if (ZLModReplaceMethod(cloudFeatCls, showOrigSel, 0, "Bc", ^BOOL(id selfObj) {
+            if ([[ZLModPreferences shared] boolForKey:kZLModAutoOriginalPhoto]) return YES;
+            return origShow ? ((BOOL (*)(id, SEL))origShow)(selfObj, showOrigSel) : NO;
         })) {
             hooked++;
         }
     }
 
-    // 2. -[UXChatPickerViewController viewDidLoad]: pre-select HD button when picker opens.
+    // 3. WorkFeatureSetting -enableVideoHD (enables high-definition video sending in chat picker)
+    Class workFeatCls = NSClassFromString(@"WorkFeatureSetting");
+    SEL videoHDSel = sel_registerName("enableVideoHD");
+    if (workFeatCls && ZLModClassHasInstanceMethod(workFeatCls, videoHDSel)) {
+        IMP origVideoHD = class_getMethodImplementation(workFeatCls, videoHDSel);
+        if (ZLModReplaceMethod(workFeatCls, videoHDSel, 0, "Bc", ^BOOL(id selfObj) {
+            if ([[ZLModPreferences shared] boolForKey:kZLModAutoHDVideo]) return YES;
+            return origVideoHD ? ((BOOL (*)(id, SEL))origVideoHD)(selfObj, videoHDSel) : NO;
+        })) {
+            hooked++;
+        }
+    }
+
+    // 4. UXMediaPickerUnities +getSavedPickerQuality & +getCurrentChatPickerQuality (0=Std, 1=HD, 2=Original)
+    Class unitiesCls = NSClassFromString(@"UXMediaPickerUnities");
+    if (unitiesCls) {
+        SEL savedQualSel = sel_registerName("getSavedPickerQuality");
+        if (ZLModClassHasClassMethod(unitiesCls, savedQualSel)) {
+            IMP origSavedQual = method_getImplementation(class_getClassMethod(unitiesCls, savedQualSel));
+            if (ZLModReplaceClassMethod(unitiesCls, savedQualSel, 0, "qQ", ^NSInteger(id selfCls) {
+                NSInteger val = origSavedQual ? ((NSInteger (*)(id, SEL))origSavedQual)(selfCls, savedQualSel) : 0;
+                NSInteger pref = ZLModPreferredPickerQuality();
+                return (pref > val) ? pref : val;
+            })) {
+                hooked++;
+            }
+        }
+
+        SEL curChatQualSel = sel_registerName("getCurrentChatPickerQuality");
+        if (ZLModClassHasClassMethod(unitiesCls, curChatQualSel)) {
+            IMP origCurQual = method_getImplementation(class_getClassMethod(unitiesCls, curChatQualSel));
+            if (ZLModReplaceClassMethod(unitiesCls, curChatQualSel, 0, "qQ", ^NSInteger(id selfCls) {
+                NSInteger val = origCurQual ? ((NSInteger (*)(id, SEL))origCurQual)(selfCls, curChatQualSel) : 0;
+                NSInteger pref = ZLModPreferredPickerQuality();
+                return (pref > val) ? pref : val;
+            })) {
+                hooked++;
+            }
+        }
+    }
+
+    // 5. UXChatPickerViewController -viewDidLoad & -pickerHDVideo
     Class chatPickerCls = NSClassFromString(@"UXChatPickerViewController");
     SEL vdlSel = sel_registerName("viewDidLoad");
     SEL curQualSel = sel_registerName("pickerQuality");
@@ -177,7 +310,8 @@ static NSUInteger ZLModInstallAutoHDPhotoHooks(void) {
         IMP origVDL = class_getMethodImplementation(chatPickerCls, vdlSel);
         if (ZLModReplaceMethod(chatPickerCls, vdlSel, 0, "v", ^(UIViewController *selfVC) {
             if (origVDL) ((void (*)(id, SEL))origVDL)(selfVC, vdlSel);
-            if (![[ZLModPreferences shared] boolForKey:kZLModAutoHDPhoto]) return;
+            NSInteger pref = ZLModPreferredPickerQuality();
+            if (pref <= 0) return;
             __weak UIViewController *weakPicker = selfVC;
             dispatch_async(dispatch_get_main_queue(), ^{
                 UIViewController *strongPicker = weakPicker;
@@ -186,8 +320,8 @@ static NSUInteger ZLModInstallAutoHDPhotoHooks(void) {
                     [strongPicker respondsToSelector:changeQualSel]) {
                     @try {
                         NSInteger q = ((NSInteger (*)(id, SEL))objc_msgSend)(strongPicker, curQualSel);
-                        if (q < 1) {
-                            ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(strongPicker, changeQualSel, 1, nil);
+                        if (q < pref) {
+                            ((void (*)(id, SEL, NSInteger, id))objc_msgSend)(strongPicker, changeQualSel, pref, nil);
                         }
                     } @catch (__unused NSException *e) {}
                 }
@@ -197,6 +331,108 @@ static NSUInteger ZLModInstallAutoHDPhotoHooks(void) {
         }
     }
 
+    SEL pickerHDVideoSel = sel_registerName("pickerHDVideo");
+    if (chatPickerCls && ZLModClassHasInstanceMethod(chatPickerCls, pickerHDVideoSel)) {
+        IMP origPickerHDV = class_getMethodImplementation(chatPickerCls, pickerHDVideoSel);
+        if (ZLModReplaceMethod(chatPickerCls, pickerHDVideoSel, 0, "Bc", ^BOOL(id selfVC) {
+            if ([[ZLModPreferences shared] boolForKey:kZLModAutoHDVideo]) return YES;
+            return origPickerHDV ? ((BOOL (*)(id, SEL))origPickerHDV)(selfVC, pickerHDVideoSel) : NO;
+        })) {
+            hooked++;
+        }
+    }
+
+    // 6. UXChatPickerFullViewController -viewDidLoad & -mediaPickerPageView:isHighQualityForItem:
+    Class fullPickerCls = NSClassFromString(@"UXChatPickerFullViewController");
+    if (fullPickerCls) {
+        if (ZLModClassHasInstanceMethod(fullPickerCls, vdlSel)) {
+            IMP origFullVDL = class_getMethodImplementation(fullPickerCls, vdlSel);
+            SEL setQualSel = sel_registerName("setPickerQuality:");
+            SEL qualBtnSel = sel_registerName("qualityButton");
+            SEL updateQualSel = sel_registerName("updateQuality:");
+            if (ZLModReplaceMethod(fullPickerCls, vdlSel, 0, "v", ^(UIViewController *selfVC) {
+                if (origFullVDL) ((void (*)(id, SEL))origFullVDL)(selfVC, vdlSel);
+                NSInteger pref = ZLModPreferredPickerQuality();
+                if (pref <= 0) return;
+                __weak UIViewController *weakFull = selfVC;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIViewController *strongFull = weakFull;
+                    if (!strongFull) return;
+                    @try {
+                        if ([strongFull respondsToSelector:curQualSel] &&
+                            [strongFull respondsToSelector:setQualSel]) {
+                            NSInteger q = ((NSInteger (*)(id, SEL))objc_msgSend)(strongFull, curQualSel);
+                            if (q < pref) {
+                                ((void (*)(id, SEL, NSInteger))objc_msgSend)(strongFull, setQualSel, pref);
+                                id qb = [strongFull respondsToSelector:qualBtnSel]
+                                    ? ((id (*)(id, SEL))objc_msgSend)(strongFull, qualBtnSel)
+                                    : nil;
+                                if (qb && [qb respondsToSelector:updateQualSel]) {
+                                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(qb, updateQualSel, pref);
+                                }
+                            }
+                        }
+                    } @catch (__unused NSException *e) {}
+                });
+            })) {
+                hooked++;
+            }
+        }
+
+        SEL pageHQSel = sel_registerName("mediaPickerPageView:isHighQualityForItem:");
+        if (ZLModClassHasInstanceMethod(fullPickerCls, pageHQSel)) {
+            IMP origPageHQ = class_getMethodImplementation(fullPickerCls, pageHQSel);
+            if (ZLModReplaceMethod(fullPickerCls, pageHQSel, 2, "Bc", ^BOOL(id selfVC, id pageView, id item) {
+                if ([[ZLModPreferences shared] boolForKey:kZLModAutoHDVideo]) return YES;
+                return origPageHQ ? ((BOOL (*)(id, SEL, id, id))origPageHQ)(selfVC, pageHQSel, pageView, item) : NO;
+            })) {
+                hooked++;
+            }
+        }
+    }
+
+    // 7. ZAAssetsItem -getMaxSendingDuration:isHighQuality: (raises video duration cap when enabled)
+    Class assetsItemCls = NSClassFromString(@"ZAAssetsItem");
+    SEL maxDurSel = sel_registerName("getMaxSendingDuration:isHighQuality:");
+    if (assetsItemCls && ZLModClassHasInstanceMethod(assetsItemCls, maxDurSel)) {
+        IMP origMaxDur = class_getMethodImplementation(assetsItemCls, maxDurSel);
+        if (ZLModReplaceMethod(assetsItemCls, maxDurSel, 2, "iI", ^int(id selfItem, NSUInteger pickerType, BOOL isHQ) {
+            int baseSec = origMaxDur ? ((int (*)(id, SEL, NSUInteger, BOOL))origMaxDur)(selfItem, maxDurSel, pickerType, isHQ) : 300;
+            if ([[ZLModPreferences shared] boolForKey:kZLModRaiseUploadLimit]) {
+                return (baseSec < 3600) ? 3600 : baseSec;
+            }
+            return baseSec;
+        })) {
+            hooked++;
+        }
+    }
+
+    return hooked;
+}
+
+#pragma mark - End-to-End Encryption (E2EE) Unlock
+
+static NSUInteger ZLModInstallE2EEUnlockHooks(void) {
+    NSUInteger hooked = 0;
+    Class e2eeCls = NSClassFromString(@"E2EEChatFlowManager");
+    if (!e2eeCls) return 0;
+
+    NSArray<NSString *> *selectors = @[
+        @"isEnableE2ee",
+        @"isEnableE2eeSingle",
+        @"isEnableE2eeGroup",
+    ];
+    for (NSString *selStr in selectors) {
+        SEL sel = sel_registerName(selStr.UTF8String);
+        if (!ZLModClassHasInstanceMethod(e2eeCls, sel)) continue;
+        IMP origImp = class_getMethodImplementation(e2eeCls, sel);
+        if (ZLModReplaceMethod(e2eeCls, sel, 0, "Bc", ^BOOL(id selfObj) {
+            if ([[ZLModPreferences shared] boolForKey:kZLModUnlockE2EE]) return YES;
+            return origImp ? ((BOOL (*)(id, SEL))origImp)(selfObj, sel) : NO;
+        })) {
+            hooked++;
+        }
+    }
     return hooked;
 }
 
@@ -205,7 +441,8 @@ static NSUInteger ZLModInstallAutoHDPhotoHooks(void) {
 void ZLModFeaturesInstall(void) {
     NSUInteger pmCount = ZLModInstallProfileMusicHooks();
     NSUInteger gdCount = ZLModInstallGDriveBridge();
-    NSUInteger hdCount = ZLModInstallAutoHDPhotoHooks();
+    NSUInteger mediaCount = ZLModInstallMediaQualityHooks();
+    NSUInteger e2eeCount = ZLModInstallE2EEUnlockHooks();
 
     ZLModApplyProfileMusicState();
     ZLModApplyGDriveState();
@@ -227,8 +464,8 @@ void ZLModFeaturesInstall(void) {
     }];
 
     ZLModSetModuleStatus(@"Features",
-                         (pmCount + gdCount + hdCount) > 0 ? ZLModModuleStatusHookInstalled : ZLModModuleStatusNotInstalled,
-                         [NSString stringWithFormat:@"profileMusic=%lu gdrive=%lu autoHD=%lu",
-                          (unsigned long)pmCount, (unsigned long)gdCount, (unsigned long)hdCount]);
-    ZLMOD_LOG(@"features installed (autoHD=%lu)", (unsigned long)hdCount);
+                         (pmCount + gdCount + mediaCount + e2eeCount) > 0 ? ZLModModuleStatusHookInstalled : ZLModModuleStatusNotInstalled,
+                         [NSString stringWithFormat:@"profileMusic=%lu gdrive=%lu media=%lu e2ee=%lu",
+                          (unsigned long)pmCount, (unsigned long)gdCount, (unsigned long)mediaCount, (unsigned long)e2eeCount]);
+    ZLMOD_LOG(@"features installed (media=%lu e2ee=%lu)", (unsigned long)mediaCount, (unsigned long)e2eeCount);
 }

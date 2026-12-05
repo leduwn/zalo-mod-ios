@@ -1,12 +1,12 @@
-// language: Objective-C, file: ZLModGlass.m, target: iOS 15.1+ (Zalo 26.10.02 & 26.11.x, arm64)
-// Pure Runtime Plist-Free Apple Liquid Glass Tab Bar (Build 18):
+// language: Objective-C, file: ZLModGlass.m, target: iOS 15.1+ (Zalo 26.10.x – 26.12.x, arm64)
+// Pure Runtime Plist-Free Apple Liquid Glass Tab Bar (Build 19):
 //   - Zero Info.plist modification required: works identically as a standalone injected dylib,
 //     .deb tweak, or repackaged IPA while keeping UIDesignRequiresCompatibility = True untouched.
 //   - Instant live ON/OFF toggle: turning Liquid Glass OFF in Zalo Mod settings immediately
 //     restores 100% of Zalo's original rectangular Tab Bar without restarting the app.
-//   - Genuine iOS 26+ UIGlassEffect (Regular capsule platter + unclipped bulging Clear interactive
-//     water-droplet lens that refracts tab items & underlying content) with automatic UIBlurEffect
-//     fallback for iOS 15–18 and Reduce Transparency.
+//   - Genuine iOS 26+ UIGlassEffect platter paired with a pure GPU CALayer optical crystal-clear
+//     water-droplet lens (ZLModLiquidLensView — zero nested UIVisualEffectView & isolated sibling
+//     drop shadow so CABackdropLayer never breaks or turns white during tab drag/transitions!).
 //   - Zero top gap & zero bottom footer bar across all 5 tabs (including Tab "Cá nhân"
 //     ZSTabMeViewController even after popping back from Settings with hidesBottomBarWhenPushed).
 
@@ -231,15 +231,121 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
 
 @end
 
+#pragma mark - Pure Optical CALayer Crystal Water-Droplet Lens (Zero White-Out During Scrubbing)
+
+@interface ZLModLiquidLensView : UIView
+@property (nonatomic, strong) UIView *clipView;
+@property (nonatomic, strong) CAGradientLayer *meniscusGradient;
+@property (nonatomic, strong) CAGradientLayer *rimGradient;
+@property (nonatomic, strong) CAShapeLayer *rimMask;
+- (void)applyCrystalPaletteForDark:(BOOL)isDark;
+@end
+
+@implementation ZLModLiquidLensView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        self.clipsToBounds = NO;
+
+        self.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.layer.shadowRadius = 10.0f;
+        self.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+
+        _clipView = [[UIView alloc] initWithFrame:self.bounds];
+        _clipView.userInteractionEnabled = NO;
+        _clipView.clipsToBounds = YES;
+        [self addSubview:_clipView];
+
+        // Curved top convex water-droplet meniscus reflection
+        _meniscusGradient = [CAGradientLayer layer];
+        _meniscusGradient.startPoint = CGPointMake(0.5, 0.0);
+        _meniscusGradient.endPoint = CGPointMake(0.5, 0.44);
+        [_clipView.layer addSublayer:_meniscusGradient];
+
+        // Diagonal optical refractive glass rim (icy cyan-white top-left -> clear -> prism glint bottom-right)
+        _rimGradient = [CAGradientLayer layer];
+        _rimGradient.startPoint = CGPointMake(0.12, 0.0);
+        _rimGradient.endPoint = CGPointMake(0.88, 1.0);
+        _rimGradient.locations = @[@0.0, @0.48, @1.0];
+
+        _rimMask = [CAShapeLayer layer];
+        _rimMask.fillColor = [UIColor clearColor].CGColor;
+        _rimMask.strokeColor = [UIColor whiteColor].CGColor;
+        _rimMask.lineWidth = 1.35f;
+        _rimGradient.mask = _rimMask;
+        [_clipView.layer addSublayer:_rimGradient];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    if (b.size.width <= 0.0 || b.size.height <= 0.0) return;
+    CGFloat radius = b.size.height * 0.5;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _clipView.frame = b;
+    ZLModApplyCapsuleCornerConfiguration(_clipView, radius);
+    _meniscusGradient.frame = b;
+    _rimGradient.frame = b;
+    _rimMask.frame = b;
+    CGRect rimRect = CGRectInset(b, 0.70, 0.70);
+    _rimMask.path = [UIBezierPath bezierPathWithRoundedRect:rimRect
+                                               cornerRadius:MAX(0.0, radius - 0.70)].CGPath;
+    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:radius].CGPath;
+    [CATransaction commit];
+}
+
+- (void)applyCrystalPaletteForDark:(BOOL)isDark {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (isDark) {
+        // 92% pure crystal-transparent body — never turns white or muddy!
+        _clipView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        self.layer.shadowOpacity = 0.28f;
+        _meniscusGradient.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+        ];
+        _rimGradient.colors = @[
+            (id)[UIColor colorWithRed:0.86 green:0.96 blue:1.0 alpha:0.58].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.08].CGColor,
+            (id)[UIColor colorWithRed:0.66 green:0.82 blue:1.0 alpha:0.42].CGColor,
+        ];
+    } else {
+        // 95.5% pure crystal-transparent body — icons, text & chat rows stay 100% visible through the droplet!
+        _clipView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.045];
+        self.layer.shadowOpacity = 0.13f;
+        _meniscusGradient.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+        ];
+        _rimGradient.colors = @[
+            (id)[UIColor colorWithRed:0.92 green:0.98 blue:1.0 alpha:0.88].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
+            (id)[UIColor colorWithRed:0.78 green:0.88 blue:1.0 alpha:0.68].CGColor,
+        ];
+    }
+    [CATransaction commit];
+}
+
+@end
+
 #pragma mark - Apple Liquid Glass Backdrop & Unclipped Bulging Water-Droplet View
 
 @interface ZLModGlassBackdropView : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, strong) UIView *capsuleShadowView;
 @property (nonatomic, strong) UIView *shadowContainer;
 @property (nonatomic, strong) UIVisualEffectView *blurView;
 @property (nonatomic, strong) CAGradientLayer *specularRimGradient;
 @property (nonatomic, strong) CAShapeLayer *specularRimMask;
 @property (nonatomic, strong) UIView *selectionLensView;
-@property (nonatomic, strong) UIVisualEffectView *liftedDropletView;
+@property (nonatomic, strong) ZLModLiquidLensView *liftedDropletView;
 @property (nonatomic, strong) UIView *itemsContainerView;
 @property (nonatomic, strong) NSMutableArray<ZLModGlassTabItemView *> *itemViews;
 @property (nonatomic, strong) UISelectionFeedbackGenerator *feedbackGen;
@@ -272,14 +378,21 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.tag = kZLModGlassBackdropTag;
 
-        // Unclipped floating container so the lifted water-droplet bulges naturally above & below the bar!
+        // Sibling shadow view placed strictly BEHIND _shadowContainer so _blurView's CABackdropLayer
+        // NEVER inherits ancestor shadowOpacity or scale transforms (prevents UIVisualEffectView white-out!).
+        _capsuleShadowView = [[UIView alloc] initWithFrame:CGRectZero];
+        _capsuleShadowView.userInteractionEnabled = NO;
+        _capsuleShadowView.backgroundColor = [UIColor clearColor];
+        _capsuleShadowView.layer.shadowColor = [UIColor blackColor].CGColor;
+        _capsuleShadowView.layer.shadowRadius = 18.0f;
+        _capsuleShadowView.layer.shadowOffset = CGSizeMake(0.0, 6.0);
+        [self addSubview:_capsuleShadowView];
+
+        // Unclipped floating container (zero shadowOpacity, constant identity transform!)
         _shadowContainer = [[UIView alloc] initWithFrame:CGRectZero];
         _shadowContainer.userInteractionEnabled = YES;
         _shadowContainer.clipsToBounds = NO;
         _shadowContainer.backgroundColor = [UIColor clearColor];
-        _shadowContainer.layer.shadowColor = [UIColor blackColor].CGColor;
-        _shadowContainer.layer.shadowRadius = 18.0f;
-        _shadowContainer.layer.shadowOffset = CGSizeMake(0.0, 6.0);
         [self addSubview:_shadowContainer];
 
         // 1. Base Platter: Genuine Apple UIGlassEffectStyleRegular (0) on iOS 26+, UltraThinMaterial on iOS 15–18
@@ -319,26 +432,10 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
         _itemsContainerView.backgroundColor = [UIColor clearColor];
         [_shadowContainer addSubview:_itemsContainerView];
 
-        // 4. Lifted Interactive Water-Droplet Lens (UIGlassEffectStyleClear = 1 on iOS 26+)
-        UIVisualEffect *dropletEffect = ZLModCreateUIGlassEffectWithStyle(1, YES);
-        if (!dropletEffect) {
-            dropletEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
-        }
-        _liftedDropletView = [[UIVisualEffectView alloc] initWithEffect:dropletEffect];
-        _liftedDropletView.userInteractionEnabled = NO;
-        _liftedDropletView.clipsToBounds = YES;
+        // 4. Lifted Interactive Crystal Water-Droplet Lens (pure CALayer optics — zero white backdrop bug!)
+        _liftedDropletView = [[ZLModLiquidLensView alloc] initWithFrame:CGRectZero];
         _liftedDropletView.alpha = 0.0;
-        _liftedDropletView.layer.shadowColor = [UIColor blackColor].CGColor;
-        _liftedDropletView.layer.shadowRadius = 12.0f;
-        _liftedDropletView.layer.shadowOffset = CGSizeMake(0.0, 3.0);
-        _liftedDropletView.layer.shadowOpacity = 0.14f;
-        if (_usesNativeUIGlassEffect) {
-            // On iOS 26+, UIGlassEffectStyleClear optically refracts the icon & label beneath it!
-            [_shadowContainer insertSubview:_liftedDropletView aboveSubview:_itemsContainerView];
-        } else {
-            // On iOS 15–18, UIBlurEffect sits behind items so labels remain 100% sharp during drag.
-            [_shadowContainer insertSubview:_liftedDropletView belowSubview:_itemsContainerView];
-        }
+        [_shadowContainer insertSubview:_liftedDropletView aboveSubview:_itemsContainerView];
 
         UILongPressGestureRecognizer *touchGesture =
             [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLiquidTouch:)];
@@ -370,17 +467,10 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
 
 - (void)applyRestingLensAppearanceForDark:(BOOL)isDark {
     _selectionLensView.backgroundColor = isDark
-        ? [UIColor colorWithWhite:1.0 alpha:0.14]
-        : [UIColor colorWithWhite:0.0 alpha:0.068];
+        ? [UIColor colorWithWhite:1.0 alpha:0.13]
+        : [UIColor colorWithWhite:0.0 alpha:0.062];
     _selectionLensView.layer.borderWidth = 0.0f;
-    if (!_usesNativeUIGlassEffect) {
-        _liftedDropletView.layer.borderWidth = 0.9f;
-        _liftedDropletView.layer.borderColor = (isDark
-            ? [UIColor colorWithWhite:1.0 alpha:0.38]
-            : [UIColor colorWithWhite:1.0 alpha:0.85]).CGColor;
-    } else {
-        _liftedDropletView.layer.borderWidth = 0.0f;
-    }
+    [_liftedDropletView applyCrystalPaletteForDark:isDark];
 }
 
 - (void)updateDynamicPaletteForce:(BOOL)force {
@@ -396,24 +486,19 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
     if (wantNativeGlass) {
         if (!_usesNativeUIGlassEffect) {
             UIVisualEffect *pe = ZLModCreateUIGlassEffectWithStyle(0, YES);
-            UIVisualEffect *de = ZLModCreateUIGlassEffectWithStyle(1, YES);
-            if (pe && de) {
+            if (pe) {
                 _blurView.effect = pe;
-                _liftedDropletView.effect = de;
                 _usesNativeUIGlassEffect = YES;
-                [_shadowContainer insertSubview:_liftedDropletView aboveSubview:_itemsContainerView];
             }
         }
-        _shadowContainer.layer.shadowOpacity = isDark ? 0.28f : 0.08f;
+        _capsuleShadowView.layer.shadowOpacity = isDark ? 0.28f : 0.08f;
         _blurView.layer.borderWidth = 0.0f;
         _specularRimGradient.hidden = YES;
     } else {
         _usesNativeUIGlassEffect = NO;
-        [_shadowContainer insertSubview:_liftedDropletView belowSubview:_itemsContainerView];
         if (isDark) {
-            _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
-            _liftedDropletView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-            _shadowContainer.layer.shadowOpacity = 0.34f;
+            _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+            _capsuleShadowView.layer.shadowOpacity = 0.34f;
             _blurView.layer.borderWidth = 0.5f;
             _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
             _specularRimGradient.hidden = NO;
@@ -423,9 +508,8 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
                 (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
             ];
         } else {
-            _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialLight];
-            _liftedDropletView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
-            _shadowContainer.layer.shadowOpacity = 0.11f;
+            _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
+            _capsuleShadowView.layer.shadowOpacity = 0.11f;
             _blurView.layer.borderWidth = 0.5f;
             _blurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.62].CGColor;
             _specularRimGradient.hidden = NO;
@@ -523,23 +607,22 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
         if (_liftedDropletView.alpha < 0.02) {
             _liftedDropletView.transform = CGAffineTransformIdentity;
             _liftedDropletView.frame = restingStart;
-            ZLModApplyCapsuleCornerConfiguration(_liftedDropletView, restingStart.size.height * 0.5);
+            [_liftedDropletView layoutIfNeeded];
         }
 
         CGRect targetDrop = [self liftedDropletFrameForCenterX:CGRectGetMidX([self concentricLensFrameForSlotIndex:idx count:count])
                                                          count:count];
-        [UIView animateWithDuration:0.28
+        [UIView animateWithDuration:0.26
                               delay:0.0
-             usingSpringWithDamping:0.72
+             usingSpringWithDamping:0.74
               initialSpringVelocity:0.55
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
-            self->_shadowContainer.transform = CGAffineTransformMakeScale(1.016, 1.016);
             self->_selectionLensView.alpha = 0.0;
             self->_liftedDropletView.alpha = 1.0;
             self->_liftedDropletView.transform = CGAffineTransformIdentity;
             self->_liftedDropletView.frame = targetDrop;
-            ZLModApplyCapsuleCornerConfiguration(self->_liftedDropletView, targetDrop.size.height * 0.5);
+            [self->_liftedDropletView layoutIfNeeded];
         } completion:nil];
         return;
     }
@@ -554,10 +637,11 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
         NSUInteger idx = [self slotIndexForPointX:pt.x count:count];
         if ((NSInteger)idx != _interactiveIndex) {
             _interactiveIndex = (NSInteger)idx;
+            _currentSelectedIndex = (NSInteger)idx;
             [_feedbackGen selectionChanged];
             [_feedbackGen prepare];
             [self refreshItemSelectionColorsForIndex:idx];
-            // Switch Zalo tab live while scrubbing across the capsule just like Apple's native iOS 26 Tab Bar!
+            // Switch Zalo tab live while scrubbing across the capsule with synchronous suppression (zero white flash!)
             [self activateZaloTabAtIndex:idx];
         }
 
@@ -565,13 +649,13 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
         CGFloat stretchX = 1.0 + MIN(0.085, vx / 2400.0);
         CGFloat squashY = 1.0 - MIN(0.045, vx / 3400.0);
 
-        [UIView animateWithDuration:0.11
+        [UIView animateWithDuration:0.10
                               delay:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self->_liftedDropletView.transform = CGAffineTransformIdentity;
             self->_liftedDropletView.frame = dragDrop;
-            ZLModApplyCapsuleCornerConfiguration(self->_liftedDropletView, dragDrop.size.height * 0.5);
+            [self->_liftedDropletView layoutIfNeeded];
             self->_liftedDropletView.transform = CGAffineTransformMakeScale(stretchX, squashY);
         } completion:nil];
         return;
@@ -595,16 +679,15 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
         _selectionLensView.frame = snapFrame;
         ZLModApplyCapsuleCornerConfiguration(_selectionLensView, snapRadius);
 
-        [UIView animateWithDuration:0.38
+        [UIView animateWithDuration:0.36
                               delay:0.0
-             usingSpringWithDamping:0.76
+             usingSpringWithDamping:0.78
               initialSpringVelocity:0.50
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
-            self->_shadowContainer.transform = CGAffineTransformIdentity;
             self->_liftedDropletView.transform = CGAffineTransformIdentity;
             self->_liftedDropletView.frame = snapFrame;
-            ZLModApplyCapsuleCornerConfiguration(self->_liftedDropletView, snapRadius);
+            [self->_liftedDropletView layoutIfNeeded];
             self->_liftedDropletView.alpha = 0.0;
             self->_selectionLensView.alpha = 1.0;
         } completion:nil];
@@ -628,6 +711,12 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
     if (tabVC && [tabVC respondsToSelector:changeSel]) {
         @try {
             ((void (*)(id, SEL, NSUInteger))objc_msgSend)(tabVC, changeSel, idx);
+            bar.backgroundColor = [UIColor clearColor];
+            bar.barTintColor = [UIColor clearColor];
+            for (UIView *sub in bar.subviews) {
+                if (sub != self) sub.alpha = 0.0;
+            }
+            if (bar.subviews.lastObject != self) [bar bringSubviewToFront:self];
             return;
         } @catch (__unused NSException *e) {}
     }
@@ -640,6 +729,12 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
     if (tabVC && [tabVC respondsToSelector:didSelectSel]) {
         @try { ((ZLModV2Obj)objc_msgSend)(tabVC, didSelectSel, bar, item); } @catch (__unused NSException *e) {}
     }
+    bar.backgroundColor = [UIColor clearColor];
+    bar.barTintColor = [UIColor clearColor];
+    for (UIView *sub in bar.subviews) {
+        if (sub != self) sub.alpha = 0.0;
+    }
+    if (bar.subviews.lastObject != self) [bar bringSubviewToFront:self];
 }
 
 - (NSUInteger)resolvedSelectedIndexForTabBar:(UITabBar *)tabBar
@@ -753,11 +848,12 @@ static UIVisualEffect *ZLModCreateUIGlassEffectWithStyle(NSInteger style, BOOL i
         [CATransaction setDisableActions:YES];
         _shadowContainer.transform = CGAffineTransformIdentity;
         _shadowContainer.frame = pillFrame;
+        _capsuleShadowView.frame = pillFrame;
         _blurView.frame = _shadowContainer.bounds;
         _itemsContainerView.frame = _shadowContainer.bounds;
         ZLModApplyCapsuleCornerConfiguration(_blurView, radius);
-        _shadowContainer.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_shadowContainer.bounds
-                                                                       cornerRadius:radius].CGPath;
+        _capsuleShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_capsuleShadowView.bounds
+                                                                         cornerRadius:radius].CGPath;
 
         _specularRimGradient.frame = _blurView.bounds;
         CGRect rimRect = CGRectInset(_blurView.bounds, 0.75, 0.75);
@@ -902,12 +998,23 @@ static UITabBar *ZLModLocateZaloTabBar(void) {
 
 static void ZLModSetNativeTabSubviewsSuppressed(UITabBar *bar, BOOL suppressed) {
     if (!bar) return;
+    if (suppressed) {
+        bar.backgroundColor = [UIColor clearColor];
+        bar.barTintColor = [UIColor clearColor];
+    }
+    UIView *backdrop = nil;
     for (UIView *sub in bar.subviews) {
-        if (sub.tag == kZLModGlassBackdropTag) continue;
+        if (sub.tag == kZLModGlassBackdropTag) {
+            backdrop = sub;
+            continue;
+        }
         sub.alpha = suppressed ? 0.0 : 1.0;
         if ([NSStringFromClass([sub class]) containsString:@"TabBarButton"]) {
             sub.userInteractionEnabled = !suppressed;
         }
+    }
+    if (suppressed && backdrop && bar.subviews.lastObject != backdrop) {
+        [bar bringSubviewToFront:backdrop];
     }
 }
 
@@ -1532,6 +1639,8 @@ void ZLModGlassInstall(void) {
             if (selectOrig) ((ZLModV2Obj)selectOrig)(selfObj, didSelectSel, tabBar, item);
             gTabBarController = selfObj;
             if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
+                UITabBar *bar = [tabBar isKindOfClass:[UITabBar class]] ? (UITabBar *)tabBar : gStyledBar;
+                if (bar) ZLModSetNativeTabSubviewsSuppressed(bar, YES);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     ZLModGlassSyncGeometryOnly(YES);
                 });
@@ -1548,6 +1657,8 @@ void ZLModGlassInstall(void) {
             if (setIdxOrig) ((void (*)(id, SEL, NSUInteger))setIdxOrig)(selfObj, setIdxSel, idx);
             gTabBarController = selfObj;
             if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
+                UITabBar *bar = gStyledBar ?: ZLModLocateZaloTabBar();
+                if (bar) ZLModSetNativeTabSubviewsSuppressed(bar, YES);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     ZLModGlassSyncGeometryOnly(YES);
                 });
@@ -1564,6 +1675,8 @@ void ZLModGlassInstall(void) {
             if (changeIdxOrig) ((void (*)(id, SEL, NSUInteger))changeIdxOrig)(selfObj, changeIdxSel, idx);
             gTabBarController = selfObj;
             if ([[ZLModPreferences shared] boolForKey:kZLModGlassTabBar]) {
+                UITabBar *bar = gStyledBar ?: ZLModLocateZaloTabBar();
+                if (bar) ZLModSetNativeTabSubviewsSuppressed(bar, YES);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     ZLModGlassSyncGeometryOnly(YES);
                 });

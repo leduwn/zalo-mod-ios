@@ -23,6 +23,10 @@ NSString *const kZLModRestoreProfileMusic = @"zlmod.features.profileMusic";
 NSString *const kZLModRestoreGDrive       = @"zlmod.features.gdriveBackup";
 NSString *const kZLModRestoreMoreTab      = @"zlmod.features.moreTab";
 NSString *const kZLModAutoHDPhoto         = @"zlmod.media.autoHDPhoto";
+NSString *const kZLModAutoOriginalPhoto   = @"zlmod.media.autoOriginalPhoto";
+NSString *const kZLModAutoHDVideo         = @"zlmod.media.autoHDVideo";
+NSString *const kZLModRaiseUploadLimit    = @"zlmod.media.raiseUploadLimit";
+NSString *const kZLModUnlockE2EE          = @"zlmod.privacy.unlockE2EE";
 NSString *const kZLModAntiRecall          = @"zlmod.messaging.antiRecall";
 NSString *const kZLModAntiRecallIgnoreSelf   = @"zlmod.messaging.antiRecallIgnoreSelf";
 NSString *const kZLModAntiRecallCompactBadge = @"zlmod.messaging.antiRecallCompact";
@@ -51,6 +55,10 @@ static NSArray<NSString *> *ZLModAllPreferenceKeys(void) {
         kZLModRestoreGDrive,
         kZLModRestoreMoreTab,
         kZLModAutoHDPhoto,
+        kZLModAutoOriginalPhoto,
+        kZLModAutoHDVideo,
+        kZLModRaiseUploadLimit,
+        kZLModUnlockE2EE,
         kZLModAntiRecall,
         kZLModAntiRecallIgnoreSelf,
         kZLModAntiRecallCompactBadge,
